@@ -201,8 +201,13 @@ spooled file's attributes (name, number, job, status, pages, output
 queue, user data, page size, lines and characters per inch...), its SCS
 data (open, read, seek, tell, close) and its text through open modified:
 ASCII lines ending in CR LF, a form feed after each page, whatever
-transform is asked for. Spooled files are not held, released, moved,
-deleted, sent or created through it.
+transform is asked for. Hold, release, delete, move (to an output
+queue, or onto the queue of another spooled file) and change of
+attributes (output queue, user data, copies) run HLDSPLF, RLSSPLF,
+DLTSPLF and CHGSPLFA in the signed-on user's job; a command that fails
+answers return code 9 with its escape message (ID, text, severity) as
+JTOpen's NPConversation reads it. Spooled files are not sent or created
+through it.
 
 ## Passwords
 

@@ -46,6 +46,10 @@ const NP_SERVER: u16 = 0x0008;
 const OPEN: u16 = 0x0002;
 const READ: u16 = 0x0003;
 const CLOSE: u16 = 0x0005;
+const HOLD: u16 = 0x0006;
+const RELEASE: u16 = 0x0007;
+const DELETE: u16 = 0x000A;
+const MOVE: u16 = 0x000B;
 const CHANGE_ATTRIBUTES: u16 = 0x000E;
 const RETRIEVE_ATTRIBUTES: u16 = 0x000F;
 const SEEK: u16 = 0x0017;
@@ -54,6 +58,8 @@ const OPEN_MODIFIED: u16 = 0x001A;
 
 // Code points.
 const CP_SPOOLED_FILE_ID: u16 = 0x0001;
+const CP_OUTPUT_QUEUE_ID: u16 = 0x0003;
+const CP_TARGET_SPOOLED_FILE_ID: u16 = 0x000B;
 const CP_ATTRIBUTE_LIST: u16 = 0x0007;
 const CP_ATTRIBUTE_VALUE: u16 = 0x0008;
 const CP_DATA: u16 = 0x0009;
@@ -61,6 +67,7 @@ const CP_HANDLE: u16 = 0x000C;
 
 // Return codes.
 const RET_INV_REQ_ACT: u16 = 0x0004;
+const RET_CPF_MESSAGE: u16 = 0x0009;
 const RET_INV_SPLF_HANDLE: u16 = 0x000A;
 const RET_READ_EOF: u16 = 0x0013;
 const RET_FUNCTION_NOT_SUP: u16 = 0x0015;
@@ -104,6 +111,12 @@ const ATTR_LASTPAGE: u16 = 0x003F;
 const ATTR_OVERFLOW: u16 = 0x004C;
 const ATTR_RECLENGTH: u16 = 0x005F;
 const ATTR_STARTPAGE: u16 = 0x006C;
+const ATTR_MSGTEXT: u16 = 0x0080;
+const ATTR_MSGHELP: u16 = 0x0081;
+const ATTR_MSGTYPE: u16 = 0x008E;
+const ATTR_MSGID: u16 = 0x0093;
+const ATTR_HOLDTYPE: u16 = 0x009E;
+const ATTR_MSGSEV: u16 = 0x009F;
 
 /// An attribute's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -253,7 +266,10 @@ fn np_reply(ds: &Ds, rc: u16, cps: &[u8]) -> Vec<u8> {
 }
 
 /// Answer one print server request.
-pub async fn request(client: &Client, user: &str, s: &mut Session, ds: &Ds) -> Vec<u8> {
+pub async fn request(srv: &mut crate::mapepire::Server<'_>, s: &mut Session, ds: &Ds) -> Vec<u8> {
+    let client = srv.job.client;
+    let user = srv.job.user.clone();
+    let user = user.as_str();
     let cps = code_points(&ds.0);
     let get = |id: u16| cps.iter().find(|(c, _)| *c == id).map(|(_, d)| *d);
     let wanted: Vec<u16> = get(CP_ATTRIBUTE_LIST).map(parse_ids).unwrap_or_default();
@@ -370,9 +386,115 @@ pub async fn request(client: &Client, user: &str, s: &mut Session, ds: &Ds) -> V
             }
             np_reply(ds, 0, &[])
         }
+        // Hold, release, delete, move and change: the CL command that does
+        // the same on the spooled file the ID names (JTOpen
+        // SpooledFileImplRemote hold, release, delete, move, setAttributes),
+        // a failure the command's escape message (RET_CPF_MESSAGE).
+        (SPOOLED_FILE, HOLD | RELEASE | DELETE | MOVE | CHANGE_ATTRIBUTES) => {
+            let Some(splf) = find(client, user, get(CP_SPOOLED_FILE_ID)).await else {
+                return np_reply(ds, RET_SPLF_NOT_FOUND, &[]);
+            };
+            let mut target = None;
+            if action == MOVE {
+                if let Some(q) = get(CP_OUTPUT_QUEUE_ID).map(parse_values) {
+                    let name = q.get(&ATTR_OUTQUE).map(|v| text(v)).unwrap_or_default();
+                    let lib = q.get(&ATTR_OUTQUELIB).map(|v| text(v)).unwrap_or_default();
+                    target = Some((lib, name));
+                } else if let Some(t) = get(CP_TARGET_SPOOLED_FILE_ID) {
+                    // After another spooled file: onto its queue (the
+                    // order within a queue is not kept, fidelity-gaps).
+                    let Some(t) = find(client, user, Some(t)).await else {
+                        return np_reply(ds, RET_SPLF_NOT_FOUND, &[]);
+                    };
+                    target = Some((t.outq_lib, t.outq));
+                }
+            }
+            let Some(cmd) = action_command(&splf, action, &given, target) else {
+                // A move to the top of its own queue: nothing to change.
+                return np_reply(ds, 0, &[]);
+            };
+            let (ok, messages) = srv.run_command(&cmd).await;
+            if ok {
+                return np_reply(ds, 0, &[]);
+            }
+            let m = messages.last();
+            let vals = vec![
+                (
+                    ATTR_MSGID,
+                    Value::Str(m.map(|m| m.id.clone()).unwrap_or_default()),
+                ),
+                (
+                    ATTR_MSGTEXT,
+                    Value::Str(m.map(|m| m.text.clone()).unwrap_or_default()),
+                ),
+                (ATTR_MSGHELP, Value::Str(String::new())),
+                (
+                    ATTR_MSGSEV,
+                    Value::Int(m.map(|m| m.severity as i32).unwrap_or(40)),
+                ),
+                // AS400Message's type: 15 an escape message.
+                (ATTR_MSGTYPE, Value::Str("15".into())),
+            ];
+            np_reply(ds, RET_CPF_MESSAGE, &values_cp(CP_ATTRIBUTE_VALUE, &vals))
+        }
         (SPOOLED_FILE, _) => np_reply(ds, RET_FUNCTION_NOT_SUP, &[]),
         _ => np_reply(ds, RET_INV_REQ_ACT, &[]),
     }
+}
+
+/// The CL command for a hold, release, delete, move (to an output queue,
+/// library and name) or change of attributes: HLDSPLF (OPTION from the
+/// hold type), RLSSPLF, DLTSPLF, CHGSPLFA (OUTQ, USRDTA, COPIES). None
+/// when there is nothing to do.
+fn action_command(
+    s: &crate::spoolapi::Splf,
+    action: u16,
+    given: &HashMap<u16, Vec<u8>>,
+    target: Option<(String, String)>,
+) -> Option<String> {
+    let quote = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let file = format!(
+        "FILE({}) JOB({:06}/{}/{}) SPLNBR({})",
+        s.file, s.job_number, s.job_user, s.job_name, s.number
+    );
+    Some(match action {
+        HOLD => {
+            let option = match given.get(&ATTR_HOLDTYPE).map(|v| text(v)) {
+                Some(t) if t.eq_ignore_ascii_case("*PAGEEND") => "*PAGEEND",
+                _ => "*IMMED",
+            };
+            format!("HLDSPLF {file} OPTION({option})")
+        }
+        RELEASE => format!("RLSSPLF {file}"),
+        DELETE => format!("DLTSPLF {file}"),
+        MOVE => {
+            let (lib, name) = target?;
+            let lib = if lib.trim().is_empty() {
+                "*LIBL".to_string()
+            } else {
+                lib
+            };
+            format!("CHGSPLFA {file} OUTQ({}/{})", lib.trim(), name.trim())
+        }
+        _ => {
+            let mut c = format!("CHGSPLFA {file}");
+            if let Some(q) = given.get(&ATTR_OUTQUE).map(|v| text(v)) {
+                let lib = given
+                    .get(&ATTR_OUTQUELIB)
+                    .map(|v| text(v))
+                    .filter(|l| !l.trim().is_empty())
+                    .unwrap_or_else(|| "*LIBL".into());
+                c.push_str(&format!(" OUTQ({}/{})", lib.trim(), q.trim()));
+            }
+            if let Some(u) = given.get(&ATTR_USERDATA).map(|v| text(v)) {
+                c.push_str(&format!(" USRDTA({})", quote(&u)));
+            }
+            if let Some(n) = given.get(&ATTR_COPIES).map(|v| int(v)) {
+                c.push_str(&format!(" COPIES({n})"));
+            }
+            c
+        }
+    })
 }
 
 /// The spooled file a spooled file ID code point names: its name and

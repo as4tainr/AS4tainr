@@ -29101,6 +29101,54 @@ async fn host_servers_sign_on_and_database_attributes() {
             .unwrap();
         let r = read(&mut s).await;
         assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0);
+        // Hold (0x0006), release (0x0007), move (0x000B) and delete
+        // (0x000A) by the spooled file's ID (JTOpen SpooledFileImplRemote),
+        // the status attribute (0x006A) after each as JTOpen's PrintObject
+        // lists its values (*HELD, *READY); a failure is return code 9
+        // with the escape message's ID (0x0093) in an attribute value
+        // (NPConversation), here CPF3357 for an output queue not found.
+        let status = async |s: &mut tokio::net::TcpStream| -> (u16, Vec<u8>) {
+            let mut p = id.clone();
+            p.extend(ids(&[0x006A]));
+            s.write_all(&ds(&p, 0xE003, 0x0001, &tmpl(0x000F)))
+                .await
+                .unwrap();
+            let r = read(s).await;
+            let rc = u16::from_be_bytes([r[26], r[27]]);
+            let mut v = if rc == 0 { value(&r, 0x006A) } else { vec![] };
+            while v.last() == Some(&0) {
+                v.pop();
+            }
+            (rc, v)
+        };
+        let act = async |s: &mut tokio::net::TcpStream, action: u16, more: &[u8]| -> Vec<u8> {
+            let mut p = id.clone();
+            p.extend(more);
+            s.write_all(&ds(&p, 0xE003, 0x0001, &tmpl(action)))
+                .await
+                .unwrap();
+            read(s).await
+        };
+        let r = act(&mut s, 0x0006, &[]).await;
+        assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0, "held");
+        assert_eq!(status(&mut s).await, (0, e("*HELD")));
+        let r = act(&mut s, 0x0007, &[]).await;
+        assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0, "released");
+        assert_eq!(status(&mut s).await, (0, e("*READY")));
+        let q = values_cp(
+            0x0003,
+            &[
+                (0x004A, Value::Str("NOSUCHQ".into())),
+                (0x0049, Value::Str("QGPL".into())),
+            ],
+        );
+        let r = act(&mut s, 0x000B, &q).await;
+        assert_eq!(u16::from_be_bytes([r[26], r[27]]), 9, "a CPF message");
+        let msgid = value(&r, 0x0093);
+        assert_eq!(&msgid[..7], &e("CPF3357")[..]);
+        let r = act(&mut s, 0x000A, &[]).await;
+        assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0, "deleted");
+        assert_ne!(status(&mut s).await.0, 0, "gone");
     }
     // The central server (JTOpen NLSGetTableRequest/Reply): CCSID 37's
     // characters in UTF-16, 0xC1 'A' (the code page 37 chart).

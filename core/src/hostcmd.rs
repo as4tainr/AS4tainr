@@ -131,9 +131,8 @@ pub async fn serve_as(url: &str, mut sock: TcpStream, server_id: u16) -> Result<
             _ if server.is_none() => break,
             _ if server_id == 0xE000 => crate::hostcentral::request(&ds),
             _ if server_id == 0xE003 => {
-                let srv = server.as_ref().expect("signed on");
-                let user = srv.job.user.clone();
-                crate::hostprt::request(&client, &user, &mut prints, &ds).await
+                let srv = server.as_mut().expect("signed on");
+                crate::hostprt::request(srv, &mut prints, &ds).await
             }
             _ if server_id == 0xE002 => {
                 let srv = server.as_mut().expect("signed on");
