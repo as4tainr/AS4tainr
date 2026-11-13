@@ -29046,6 +29046,56 @@ async fn host_servers_sign_on_and_database_attributes() {
             .unwrap();
         let r = read(&mut s).await;
         assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0x0013, "end of file");
+        // QGY/QGYRSPL *OPEN, as IBM i Access Client Solutions calls it to
+        // show an SCS spooled file as text (its 13 parameters,
+        // AS4TAINR_HOSTCMD_TRACE 2026-11-13; the receiver's layout as
+        // PUB400 returned it, tools/golden/qgyrspl.txt): page 1 of 1, the
+        // line's page, number and text.
+        let e = |t: &str| as4tainr_core::rpg::data::e(t);
+        let mut splf = e("QSYSPRT   ");
+        splf.extend(1i32.to_be_bytes());
+        let job26 = e(&format!("{:<10}{:<10}{:06}", "PRTDEV", user, job.number));
+        let mut range = 1i32.to_be_bytes().to_vec();
+        range.extend(1i32.to_be_bytes());
+        let mut q = vec![
+            vec![0; 16384],
+            16384i32.to_be_bytes().to_vec(),
+            e("*OPEN     "),
+            vec![0; 10],
+            e("GUIP0100"),
+            splf,
+            job26,
+            e("1"),
+            range,
+            vec![0; 4],
+            e("AS4TAINR"),
+            e("1261113"),
+            e("000000"),
+        ];
+        as4tainr_core::spoolapi::host_call(&client, "QGYRSPL", &user, None, &mut q)
+            .await
+            .expect("an API")
+            .unwrap();
+        let rv = &q[0];
+        let b4 = |o: usize| i32::from_be_bytes(rv[o..o + 4].try_into().unwrap());
+        assert_eq!((b4(8), b4(20), b4(24), b4(28)), (1, 1, 132, 48));
+        assert_eq!((b4(48), b4(52)), (1, 1), "page 1, one line");
+        let line = b4(64 + 8);
+        let tl = b4(64 + 12) as usize;
+        assert!(line >= 1);
+        assert_eq!(&rv[64 + 22..64 + 22 + tl], &e("HELLO PRINT SERVER")[..]);
+        // *MORE, as ACS follows *OPEN (parameter 4 the 10 bytes at 28 of
+        // *OPEN's receiver): on PUB400 the same receiver as *OPEN for the
+        // same pages (tools/golden/qgyrspl.txt, calls 2 and 5).
+        let opened = q[0].clone();
+        q[2] = e("*MORE     ");
+        q[3] = opened[28..38].to_vec();
+        q[0] = vec![0; 16384];
+        as4tainr_core::spoolapi::host_call(&client, "QGYRSPL", &user, None, &mut q)
+            .await
+            .expect("an API")
+            .unwrap();
+        assert_eq!(q[0], opened);
         s.write_all(&ds(&handle, 0xE003, 0x0001, &tmpl(0x0005)))
             .await
             .unwrap();

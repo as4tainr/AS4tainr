@@ -686,6 +686,64 @@ pub async fn host_call(
             put(&mut p[3], &li);
             Ok(())
         })()),
+        // QGY/QGYRSPL, which IBM i Access Client Solutions calls to show an
+        // SCS spooled file as text (no public documentation: the
+        // parameters as ACS passes them, AS4TAINR_HOSTCMD_TRACE
+        // 2026-11-13, and the receiver as PUB400 returns it,
+        // tools/golden/qgyrspl.txt r_out): receiver, its length, action
+        // *OPEN or *MORE, 10 bytes, format GUIP0100, spooled file name (10) and
+        // number (4), qualified job name, '1', start page and number of
+        // pages, error code, system name, date and time created.
+        "QGYRSPL" => Some(
+            async {
+                if p.len() < 9 {
+                    anyhow::bail!(
+                        "CPF3C36: Number of parameters, {}, entered for this API was not valid.",
+                        p.len()
+                    );
+                }
+                let action = crate::rpg::data::a(&p[2]).trim().to_ascii_uppercase();
+                // *MORE (the next pages, parameter 4 the 10 bytes at 28 of
+                // *OPEN's receiver) returns what *OPEN returns for the same
+                // pages (PUB400, tools/golden/qgyrspl.txt: calls 2 and 5).
+                if action != "*OPEN" && action != "*MORE" {
+                    anyhow::bail!("QGYRSPL action {action} is not supported.");
+                }
+                let name = crate::rpg::data::a(p[5].get(..10).unwrap_or(&[]))
+                    .trim()
+                    .to_ascii_uppercase();
+                let number = bin(p[5].get(10..14).unwrap_or(&[]));
+                let jt = crate::rpg::data::a(&p[6]);
+                let job_number: i64 = jt
+                    .get(20..26)
+                    .and_then(|n| n.trim().parse().ok())
+                    .unwrap_or(-1);
+                let files = select(client, &Filter::default(), user, None).await?;
+                let Some(splf) = files.iter().rfind(|s| {
+                    s.file == name
+                        && s.job_number == job_number
+                        && (number <= 0 || s.number as i64 == number)
+                }) else {
+                    anyhow::bail!(
+                        "CPF3303: Spooled file {name} is not in job number {job_number:06}."
+                    );
+                };
+                let pages = crate::spool::pages(client, splf.id).await?;
+                let start = bin(p[8].get(..4).unwrap_or(&[])).max(1) as usize;
+                let count = bin(p[8].get(4..8).unwrap_or(&[]));
+                let room = (bin(&p[1]).max(0) as usize).min(p[0].len());
+                let mut r = rspl_receiver(&pages, start, count);
+                r.truncate(room);
+                // Bytes returned: what fits; bytes available stay.
+                let n = r.len() as i32;
+                if r.len() >= 4 {
+                    r[0..4].copy_from_slice(&n.to_be_bytes());
+                }
+                put(&mut p[0], &r);
+                Ok(())
+            }
+            .await,
+        ),
         // QGYCLST (request handle, error code).
         "QGYCLST" => {
             if let Some(h) = p.first() {
@@ -694,5 +752,114 @@ pub async fn host_call(
             Some(Ok(()))
         }
         _ => None,
+    }
+}
+
+/// QGYRSPL's receiver for pages START.. (COUNT of them; 0 or less: to the
+/// end), laid out as PUB400 returned it (tools/golden/qgyrspl.txt): bytes
+/// returned and available, pages returned, 8 bytes of 0, total pages,
+/// page width (132), 48, 4 bytes of 0, 2 bytes of 0, '000', 3 bytes of 0;
+/// then for each page its length (from this field to the next page's),
+/// page number, number of lines, '100000' and 2 bytes of 0; then for each
+/// printed line its entry's length, page, line number, text length,
+/// '000000', the text (CCSID 37) and a null, padded to 4 bytes.
+pub fn rspl_receiver(pages: &[Vec<String>], start: usize, count: i64) -> Vec<u8> {
+    let last = if count <= 0 {
+        pages.len()
+    } else {
+        (start - 1 + count as usize).min(pages.len())
+    };
+    let mut body = Vec::new();
+    let mut returned = 0i32;
+    for (k, page) in pages
+        .iter()
+        .enumerate()
+        .take(last)
+        .skip(start.saturating_sub(1))
+    {
+        let mut lines = Vec::new();
+        let mut n = 0i32;
+        for (l, text) in page.iter().enumerate() {
+            let text = text.trim_end();
+            if text.is_empty() {
+                continue;
+            }
+            let t = ebcdic(text);
+            let len = (16 + 6 + t.len() + 1).div_ceil(4) * 4;
+            let mut e = (len as i32).to_be_bytes().to_vec();
+            e.extend((k as i32 + 1).to_be_bytes());
+            e.extend((l as i32 + 1).to_be_bytes());
+            e.extend((t.len() as i32).to_be_bytes());
+            e.extend(ebcdic("000000"));
+            e.extend(&t);
+            e.resize(len, 0);
+            lines.extend(e);
+            n += 1;
+        }
+        let mut block = ((18 + 2 + lines.len()) as i32).to_be_bytes().to_vec();
+        block.extend((k as i32 + 1).to_be_bytes());
+        block.extend(n.to_be_bytes());
+        block.extend(ebcdic("100000"));
+        block.extend([0u8; 2]);
+        block.extend(lines);
+        body.extend(block);
+        returned += 1;
+    }
+    let total = 44 + body.len();
+    let mut r = (total as i32).to_be_bytes().to_vec();
+    r.extend((total as i32).to_be_bytes());
+    r.extend(returned.to_be_bytes());
+    r.extend([0u8; 8]);
+    r.extend((pages.len() as i32).to_be_bytes());
+    r.extend(132i32.to_be_bytes());
+    r.extend(48i32.to_be_bytes());
+    r.extend([0u8; 6]);
+    r.extend(ebcdic("000"));
+    r.extend([0u8; 3]);
+    r.extend(body);
+    r
+}
+
+#[cfg(test)]
+mod rspl_tests {
+    // QGY/QGYRSPL *OPEN of GLDSPL's page 2 (start 2, one page) on PUB400,
+    // 2026-11-13 (tools/golden/qgyrspl.txt r_out, call 2): the receiver's
+    // first 124 bytes, the header and page 2's block with its lines PAGE
+    // TWO (line 1) and LAST (line 2). PUB400 adds a footer line to each
+    // page (line 62, its "-=* https://pub400.com *=-"), which a spooled
+    // file here does not have: its entry (100 bytes) is left out of the
+    // expected value, so the lengths are 100 less (224 to 124, the page's
+    // 180 to 80) and the page has 2 lines, not 3; PUB400 also left 2
+    // bytes of an earlier buffer ("DE") in LAST's padding, zeros here.
+    #[test]
+    fn page_two_as_pub400_returned_it() {
+        // The capture's first 124 bytes, as PUB400 returned them.
+        let hex = concat!(
+            "000000e0000000e00000000100000000",
+            "00000000000000020000008400000030",
+            "000000000000f0f0f0000000000000b4",
+            "0000000200000003f1f0f0f0f0f00000",
+            "00000020000000020000000100000008",
+            "f0f0f0f0f0f0d7c1c7c540e3e6d60000",
+            "0000001c000000020000000200000004",
+            "f0f0f0f0f0f0d3c1e2e3c4c5",
+        );
+        let mut want: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        // Without PUB400's footer line: bytes returned and available 124,
+        // the page's length 80 and its 2 lines; LAST's padding zeros.
+        want[0..4].copy_from_slice(&124i32.to_be_bytes());
+        want[4..8].copy_from_slice(&124i32.to_be_bytes());
+        want[44..48].copy_from_slice(&80i32.to_be_bytes());
+        want[52..56].copy_from_slice(&2i32.to_be_bytes());
+        want[122..124].copy_from_slice(&[0, 0]);
+        let pages = vec![
+            vec![String::new(), "LINE ONE".into()],
+            vec!["PAGE TWO".into(), "LAST".into()],
+        ];
+        let got = super::rspl_receiver(&pages, 2, 1);
+        assert_eq!(got.len(), 124);
+        assert_eq!(got, want);
     }
 }

@@ -1,0 +1,18 @@
+# Golden QGY/QGYRSPL: what IBM i Access Client Solutions' text view of an
+# SCS spooled file gets from it (no public documentation; the parameters
+# ACS passes, captured by as4tainr's AS4TAINR_HOSTCMD_TRACE). GLDSPL (two
+# pages) is printed, then GLDRSP calls QGYRSPL *OPEN as ACS does with the
+# binaries (1, 1), (2, 1) and (1, 2), then *OPEN and *MORE as ACS follows
+# them, and writes the receivers as hex.
+# Capture with: golden.ps1 -List tools\golden\qgyrspl.txt -Files tools\golden\qgyrspl
+# (the source files go to /home/AS4TRAINR/gld first).
+r_cleanup|!for o in GLDSPL GLDRSP; do system -q "DLTPGM PGM(AS4TRAINR1/$o)"; done; system -q "DLTF FILE(AS4TRAINR1/GLDSPO)"; echo cleaned
+r_table|RUNSQL SQL('CREATE TABLE AS4TRAINR1/GLDSPO (ID CHAR(10) NOT NULL, VAL CHAR(100) NOT NULL)') COMMIT(*NONE)
+r_tag|!for f in gldspl gldrsp; do setccsid 819 /home/AS4TRAINR/gld/$f.rpgle; done; ls -l /home/AS4TRAINR/gld
+r_crtspl|!system -s "CRTBNDRPG PGM(AS4TRAINR1/GLDSPL) SRCSTMF('/home/AS4TRAINR/gld/gldspl.rpgle')"
+r_crtrsp|!system -s "CRTBNDRPG PGM(AS4TRAINR1/GLDRSP) SRCSTMF('/home/AS4TRAINR/gld/gldrsp.rpgle')"
+r_lstrsp|!system -q "CHKOBJ OBJ(AS4TRAINR1/GLDRSP) OBJTYPE(*PGM)" || system "CRTBNDRPG PGM(AS4TRAINR1/GLDRSP) SRCSTMF('/home/AS4TRAINR/gld/gldrsp.rpgle')"
+r_exists|!system "CHKOBJ OBJ(QGY/QGYRSPL) OBJTYPE(*PGM)"; echo rc=$?
+r_run|CALL PGM(AS4TRAINR1/GLDRSP)
+r_out|CPYF FROMFILE(AS4TRAINR1/GLDSPO) TOFILE(*PRINT)
+r_end|!for o in GLDSPL GLDRSP; do system -q "DLTPGM PGM(AS4TRAINR1/$o)"; done; system -q "DLTF FILE(AS4TRAINR1/GLDSPO)"; echo cleaned

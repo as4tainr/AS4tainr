@@ -142,8 +142,12 @@ says its job is number/QUSER/QZRCSRVS, so `ProgramCall.getServerJob`
 needs no API call.
 
 Program calls reach the spooled file list APIs too (QGYOLSPL with
-formats OSPL0100, OSPL0200 and OSPL0300, QGYGTLE, QGYCLST), which JTOpen's SpooledFileOpenList
-and so ACS's printer output use.
+formats OSPL0100, OSPL0200 and OSPL0300, QGYGTLE, QGYCLST), which JTOpen's
+SpooledFileOpenList and so ACS's printer output use, and QGY/QGYRSPL
+*OPEN and *MORE, which ACS calls to show an SCS spooled file as text: a program with
+no public documentation, done from the parameters ACS passes and the
+receiver PUB400 returns (tools/golden/qgyrspl.txt): a header, then for
+each page its number and lines, for each line its page, number and text.
 
 `AS4TAINR_HOSTCMD_TRACE=1` writes each program call's name and parameters
 (length, whether it is output, the input bytes in hexadecimal) to
