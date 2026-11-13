@@ -99,6 +99,11 @@ const ATTR_NPSLEVEL: u16 = 0x008D;
 const ATTR_NLV_ID: u16 = 0x00B4;
 const ATTR_PRTASSIGNED: u16 = 0x00BA;
 const ATTR_JOBSYSTEM: u16 = 0x00FB;
+const ATTR_ENDPAGE: u16 = 0x002B;
+const ATTR_LASTPAGE: u16 = 0x003F;
+const ATTR_OVERFLOW: u16 = 0x004C;
+const ATTR_RECLENGTH: u16 = 0x005F;
+const ATTR_STARTPAGE: u16 = 0x006C;
 
 /// An attribute's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -421,7 +426,14 @@ fn attribute(s: &crate::spoolapi::Splf, id: u16) -> Option<Value> {
         ATTR_DATE => Value::Str(s.opened.0.clone()),
         ATTR_TIME => Value::Str(s.opened.1.clone()),
         ATTR_PAGES => Value::Int(s.pages),
-        ATTR_CURPAGE => Value::Int(0),
+        ATTR_CURPAGE | ATTR_LASTPAGE => Value::Int(0),
+        // The page range to print: all of it (CL reference, CHGSPLFA
+        // PAGERANGE: 1 to *END), the last page as a number.
+        ATTR_STARTPAGE => Value::Int(1),
+        ATTR_ENDPAGE => Value::Int(s.pages),
+        // QSYSPRT's page: overflow at line 60, 132-byte records.
+        ATTR_OVERFLOW => Value::Int(60),
+        ATTR_RECLENGTH => Value::Int(132),
         ATTR_COPIES | ATTR_COPIESLEFT => Value::Int(1),
         ATTR_SPLFSTATUS => Value::Str(status.into()),
         ATTR_OUTQUE => Value::Str(s.outq.clone()),

@@ -29012,13 +29012,19 @@ async fn host_servers_sign_on_and_database_attributes() {
             ],
         );
         let mut p = id.clone();
-        p.extend(ids(&[0x006F]));
+        p.extend(ids(&[0x006F, 0x006C, 0x002B]));
         s.write_all(&ds(&p, 0xE003, 0x0001, &tmpl(0x000F)))
             .await
             .unwrap();
         let r = read(&mut s).await;
         assert_eq!(u16::from_be_bytes([r[26], r[27]]), 0);
         assert_eq!(value(&r, 0x006F), 1i32.to_be_bytes(), "one page");
+        // The page range (0x006C start, 0x002B end), which IBM i Access
+        // Client Solutions asks for before it shows a spooled file (JTOpen
+        // throws for an integer attribute not returned): all pages (CL
+        // reference, CHGSPLFA PAGERANGE 1 *END).
+        assert_eq!(value(&r, 0x006C), 1i32.to_be_bytes());
+        assert_eq!(value(&r, 0x002B), 1i32.to_be_bytes());
         s.write_all(&ds(&id, 0xE003, 0x0001, &tmpl(0x001A)))
             .await
             .unwrap();
