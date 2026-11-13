@@ -247,6 +247,22 @@ async fn call_program(srv: &mut crate::mapepire::Server<'_>, ds: &Ds) -> Vec<u8>
         .trim()
         .to_string();
     let parms = call_parms(ds);
+    // AS4TAINR_HOSTCMD_TRACE=1: each program call's name and parameters
+    // (output length, output or not, the input bytes in hexadecimal) on
+    // standard error, to see what a client passes a program.
+    if std::env::var_os("AS4TAINR_HOSTCMD_TRACE").is_some() {
+        eprintln!("as-rmtcmd call {lib}/{name}: {} parameters", parms.len());
+        for (k, p) in parms.iter().enumerate() {
+            let hex: String = p.data.iter().map(|b| format!("{b:02X}")).collect();
+            eprintln!(
+                "as-rmtcmd   parm {}: length {} {} input {}",
+                k + 1,
+                p.max,
+                if p.out { "output" } else { "input" },
+                hex
+            );
+        }
+    }
     let bytes: Vec<Vec<u8>> = parms.iter().map(|p| p.data.clone()).collect();
     match srv.job.call_program_bytes(&lib, &name, bytes).await {
         Ok((_, back)) => {
