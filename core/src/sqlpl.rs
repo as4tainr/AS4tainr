@@ -2723,7 +2723,45 @@ pub async fn find(
             return Ok(Some(serde_json::from_str(&def)?));
         }
     }
-    Ok(None)
+    Ok(system_procedure(&name, kind))
+}
+
+#[cfg(test)]
+fn find_system(name: &str) -> Option<Routine> {
+    system_procedure(&name.to_ascii_uppercase().replace('.', "/"), "PROCEDURE")
+}
+
+/// The system's own procedures that clients call: QIWS/QZDGDBLL, which
+/// IBM i Access Client Solutions' Schemas calls to list schemas (no
+/// public documentation; its parameters as QSYS2.SYSPARMS shows them on
+/// PUB400, tools/golden/schemas.txt: P1 CHAR(2), P2 CHAR(10), P3
+/// CHAR(10) in, P4 SMALLINT out). What it returns is not known yet: it
+/// returns no rows and P4 0 (fidelity-gaps).
+fn system_procedure(name: &str, kind: &str) -> Option<Routine> {
+    if kind != "PROCEDURE" || name != "QIWS/QZDGDBLL" {
+        return None;
+    }
+    let parm = |mode: &str, name: &str, ty: &str| Parm {
+        mode: mode.into(),
+        name: name.into(),
+        ty: ty.into(),
+        default: None,
+    };
+    Some(Routine {
+        library: "QIWS".into(),
+        name: "QZDGDBLL".into(),
+        kind: "PROCEDURE".into(),
+        parms: vec![
+            parm("IN", "P1", "CHAR(2)"),
+            parm("IN", "P2", "CHAR(10)"),
+            parm("IN", "P3", "CHAR(10)"),
+            parm("OUT", "P4", "SMALLINT"),
+        ],
+        returns: None,
+        result_sets: 1,
+        body: "BEGIN SET P4 = 0; END".into(),
+        external: None,
+    })
 }
 
 async fn store(catalog: &Client, r: &Routine, replace: bool) -> Result<()> {
@@ -3521,6 +3559,29 @@ async fn define_table_function(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn qzdgdbll_as_pub400_defines_it() {
+        // QSYS2.SYSPARMS on PUB400 (tools/golden/schemas.txt, s_parms):
+        // P1 CHAR(2), P2 CHAR(10), P3 CHAR(10) IN, P4 SMALLINT OUT.
+        let r = super::find_system("QIWS.QZDGDBLL").expect("defined");
+        let p: Vec<(&str, &str, &str)> = r
+            .parms
+            .iter()
+            .map(|p| (p.mode.as_str(), p.name.as_str(), p.ty.as_str()))
+            .collect();
+        assert_eq!(
+            p,
+            [
+                ("IN", "P1", "CHAR(2)"),
+                ("IN", "P2", "CHAR(10)"),
+                ("IN", "P3", "CHAR(10)"),
+                ("OUT", "P4", "SMALLINT")
+            ]
+        );
+        super::parse_body(&r.body).unwrap();
+    }
+
     use super::*;
 
     // Db2 for i SQL Reference: a compound statement's statements end with
