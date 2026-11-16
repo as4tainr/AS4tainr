@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 63";
+const VERSION: &str = "as4tainr services 64";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -220,6 +220,54 @@ SELECT CAST(t.system_table_name AS char(10)) COLLATE "C" AS dbxfil,
        CAST(t.table_schema AS varchar(128)) COLLATE "C" AS dbxlb2
   FROM qsys2.systables t
  WHERE t.system_table_name IS NOT NULL;
+
+-- QSYS/QADBXRMTNM: the relational database directory (IBM i 7.5's
+-- file, record format QDBXRDBD, 17 fields: DSPFFD on PUB400, 2026-11-16,
+-- tools/golden/rdbdir.txt). as4tainr's directory has only the local
+-- entry, its fields as PUB400's local entry has them: remote location
+-- *LOCAL (DBXRMTN and DBTXRLC), security mechanism X'C0' (DBXRSEC, a
+-- character in CCSID 37), flags X'70' (DBTFLGS), port 446 (DBTPORT),
+-- the rest blank or zero. IBM i Access Client Solutions' Schemas lists
+-- the databases from it, joined to QSYS2.SYSCATALOGS.
+CREATE OR REPLACE VIEW qsys.qadbxrmtnm AS
+SELECT CAST(as4tainr_svc.system_name() AS char(18)) COLLATE "C" AS dbxrdbn,
+       CAST('' AS char(10)) COLLATE "C" AS dbxrdev,
+       CAST('' AS char(8)) COLLATE "C" AS dbxrmod,
+       CAST('*LOCAL' AS char(8)) COLLATE "C" AS dbxrmtn,
+       CAST('' AS char(8)) COLLATE "C" AS dbxrlcl,
+       CAST('' AS char(8)) COLLATE "C" AS dbxrnet,
+       CAST('' AS char(8)) COLLATE "C" AS dbxrtpn,
+       CAST('' AS char(50)) COLLATE "C" AS dbxrdbt,
+       CAST('' AS char(19)) COLLATE "C" AS dbxrtpd,
+       CAST('{' AS char(1)) COLLATE "C" AS dbxrsec,
+       CAST('' AS char(10)) COLLATE "C" AS dbrpnm,
+       CAST('' AS char(10)) COLLATE "C" AS dbrplb,
+       CAST(0 AS numeric(5, 0)) AS dbrplv,
+       '\x70'::bytea AS dbtflgs,
+       CAST('446' AS char(14)) COLLATE "C" AS dbtport,
+       CAST('*LOCAL' AS varchar(254)) COLLATE "C" AS dbtxrlc,
+       CAST('' AS varchar(50)) COLLATE "C" AS dbxrdbt2;
+
+-- QSYS2.SYSCATALOGS: the relational databases (SQL names CATALOG_NAME,
+-- CATALOG_STATUS, CATALOG_TYPE, CATALOG_ASPGRP, CATALOG_ASPNUM,
+-- CATALOG_TEXT and system names LOCATION, RDBASPSTAT, RDBTYPE,
+-- RDBASPGRP, RDBASPNUM, RDBTEXT, their types: SYSCOLUMNS on PUB400,
+-- tools/golden/rdbdir.txt). The local database, AVAILABLE, LOCAL, no
+-- ASP group as PUB400's. A view here has one name per column, so both
+-- sets are columns (SELECT * shows each twice: fidelity-gaps).
+CREATE OR REPLACE VIEW qsys2.syscatalogs AS
+SELECT CAST(as4tainr_svc.system_name() AS varchar(18)) COLLATE "C" AS catalog_name,
+       CAST('AVAILABLE' AS char(10)) COLLATE "C" AS catalog_status,
+       CAST('LOCAL' AS varchar(7)) COLLATE "C" AS catalog_type,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS catalog_aspgrp,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS catalog_aspnum,
+       CAST(NULL AS varchar(50)) COLLATE "C" AS catalog_text,
+       CAST(as4tainr_svc.system_name() AS varchar(18)) COLLATE "C" AS location,
+       CAST('AVAILABLE' AS char(10)) COLLATE "C" AS rdbaspstat,
+       CAST('LOCAL' AS varchar(7)) COLLATE "C" AS rdbtype,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS rdbaspgrp,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS rdbaspnum,
+       CAST(NULL AS varchar(50)) COLLATE "C" AS rdbtext;
 
 -- SYSCOLUMNS: the columns of tables, physical and logical files and views.
 CREATE OR REPLACE VIEW qsys2.syscolumns AS
@@ -555,6 +603,18 @@ async fn drop_views(client: &Client) {
     }
 }
 
+/// as4tainr_svc.system_name(): the system's name, the local relational
+/// database's (CURRENT SERVER), for the views of the directory.
+fn system_name_function() -> String {
+    format!(
+        "CREATE OR REPLACE FUNCTION as4tainr_svc.system_name() RETURNS varchar
+         LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
+         SELECT CAST('{}' AS varchar(18)) $as4tainr$;
+         GRANT EXECUTE ON FUNCTION as4tainr_svc.system_name() TO PUBLIC;",
+        crate::report::system_name().replace('\'', "''")
+    )
+}
+
 /// Create (or replace) the services. Called from `sql::init`, after the
 /// SQL login exists.
 pub async fn init(client: &Client) -> Result<()> {
@@ -568,6 +628,17 @@ pub async fn init(client: &Client) -> Result<()> {
         .await?
         .and_then(|r| r.get(0));
     if have.as_deref() == Some(VERSION) {
+        // The system's name (AS4TAINR_SYSTEM_NAME) may differ from the
+        // one the function was made with.
+        let named: Option<String> = client
+            .query_opt("SELECT CAST(as4tainr_svc.system_name() AS text)", &[])
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.get(0));
+        if named.as_deref() != Some(crate::report::system_name().as_str()) {
+            client.batch_execute(&system_name_function()).await?;
+        }
         return Ok(());
     }
     if have.is_some() {
@@ -581,6 +652,7 @@ pub async fn init(client: &Client) -> Result<()> {
             "CREATE SCHEMA IF NOT EXISTS as4tainr_svc;
              REVOKE ALL ON SCHEMA as4tainr_svc FROM PUBLIC;
              {FIELD_BYTES}
+             {}
              {SQL_TYPE}
              {DDL}
              {}
@@ -591,13 +663,14 @@ pub async fn init(client: &Client) -> Result<()> {
              GRANT USAGE ON SCHEMA systools TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION systools.spooled_file_data(varchar, varchar, integer) TO {SQL_ROLE};
              GRANT USAGE ON SCHEMA qsys TO {SQL_ROLE};
-             GRANT SELECT ON qsys.qadbxfil TO {SQL_ROLE};
+             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs TO {SQL_ROLE};
              GRANT SELECT ON qsys2.sysschemas, qsys2.systables, qsys2.syscolumns,
                    qsys2.sysindexes, qsys2.syskeys, qsys2.sysviews TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION qsys2.object_statistics(varchar, varchar, varchar) TO {SQL_ROLE};
              {}
              {}
              COMMENT ON SCHEMA as4tainr_svc IS '{VERSION}';",
+            system_name_function(),
             object_statistics(),
             work_services(),
             crate::journal::sql_functions() + &crate::pftrg::sql_functions() + &crate::sqlcat::sql() + &crate::sqlfn::sql()

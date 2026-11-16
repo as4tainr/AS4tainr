@@ -2406,6 +2406,38 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
             format!("{lib}|ITEMS|{lib}|ITEMS|3|TB|D"),
         ]
     );
+    // The relational database directory QSYS/QADBXRMTNM joined to
+    // QSYS2.SYSCATALOGS, IBM i Access Client Solutions' Schemas query
+    // (AS4TAINR_HOSTDB_TRACE 2026-11-16) as PUB400 answers it for its
+    // local database (tools/golden/rdbdir.txt, r_acs): remote location
+    // *LOCAL, security mechanism C0, port 446, LOCAL, AVAILABLE, DES, no
+    // SSL; then QSYS2.SET_MONITOR_OPTION(1), which completes on PUB400.
+    let system = as4tainr_core::report::system_name();
+    assert_eq!(
+        rows(String::from(
+            "SELECT DBXRDBN, DBXRDEV, DBXRMOD, DBXRMTN, DBXRLCL, DBXRNET, DBXRTPN, DBXRDBT, DBXRTPD TPDNAME, HEX(DBXRSEC) SECMECH, DBRPNM, DBRPLB, DBRPLV, DBTPORT, DBTXRLC, RDBTYPE, RDBASPSTAT, CASE WHEN LAND(DBTFLGS, X'02') = X'02' THEN 'AES' ELSE 'DES' END ENCRYPTION_TYPE, CASE WHEN LAND(DBTFLGS, X'04') = X'04' THEN 'Y' ELSE 'N' END SSL FROM QSYS.QADBXRMTNM INNER JOIN QSYS2.SYSCATALOGS ON DBXRDBN = LOCATION WHERE DBXRDBN <> 'ME' AND DBXRDBN <> 'MYSELF' AND RDBTYPE = 'LOCAL' AND (RDBASPSTAT = 'AVAILABLE' OR RDBASPSTAT = '') ORDER BY RDBTYPE, DBXRDBN"
+        ))
+        .await,
+        [format!(
+            "{system}|||*LOCAL||||||C0|||0|446|*LOCAL|LOCAL|AVAILABLE|DES|N"
+        )]
+    );
+    assert_eq!(
+        rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
+            .await,
+        [format!("{system}|AVAILABLE|LOCAL")]
+    );
+    let lines = job
+        .run_sql_script(
+            "CALL QSYS2.SET_MONITOR_OPTION(1);",
+            "monitor",
+            0,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(lines.last().unwrap().contains("0 with errors"), "{lines:?}");
     assert_eq!(
         rows(format!(
             "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, HAS_DEFAULT FROM QSYS2.SYSCOLUMNS

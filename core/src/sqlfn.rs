@@ -197,6 +197,7 @@ fn grants() -> String {
         "timestamp_format(text, text)",
         "to_date(text, text)",
         "generate_unique()",
+        "land(bytea, bytea)",
         "hex(smallint)",
         "hex(integer)",
         "hex(bigint)",
@@ -681,6 +682,13 @@ CREATE OR REPLACE FUNCTION as4tainr_svc.generate_unique() RETURNS bytea
 LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $as4tainr$
   SELECT decode(lpad(to_hex(CAST(extract(epoch FROM clock_timestamp()) * 1000000 AS bigint)), 16, '0')
     || lpad(to_hex(CAST(floor(random() * 1099511627776) AS bigint)), 10, '0'), 'hex') $as4tainr$;
+-- LAND (Db2 for i SQL Reference): the bits two binary strings both have
+-- set, byte by byte (strings of the same length; of different lengths,
+-- the shorter one's: fidelity-gaps).
+CREATE OR REPLACE FUNCTION as4tainr_svc.land(a bytea, b bytea) RETURNS bytea
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
+  SELECT coalesce(decode(string_agg(lpad(to_hex(get_byte(a, i) & get_byte(b, i)), 2, '0'), '' ORDER BY i), 'hex'), '\x'::bytea)
+    FROM generate_series(0, least(length(a), length(b)) - 1) AS i $as4tainr$;
 -- HEX of numbers: the internal form on IBM i, big-endian binary integers,
 -- IEEE floating point, packed decimal with sign F or D... (C for
 -- positive, D for negative).

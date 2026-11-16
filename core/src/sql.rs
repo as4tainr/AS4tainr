@@ -2695,7 +2695,7 @@ pub fn translate(sql: &str, is_library: &dyn Fn(&str) -> bool) -> Result<Transla
                 | "MIDNIGHT_SECONDS" | "WEEK" | "WEEK_ISO" | "DAYOFWEEK_ISO" | "MONTHNAME"
                 | "DAYNAME" | "JULIAN_DAY" | "RAND" | "ADD_MONTHS" | "LAST_DAY" | "NEXT_DAY"
                 | "MONTHS_BETWEEN" | "TIMESTAMP_FORMAT" | "TO_DATE" | "GENERATE_UNIQUE"
-                | "TIMESTAMPDIFF" | "VARCHAR" | "DATE"),
+                | "TIMESTAMPDIFF" | "VARCHAR" | "DATE" | "LAND"),
             ) if call_open.is_some()
                 && (!matches!(f, "VARCHAR" | "DATE") || function_position(&out))
                 && !matches!(out.iter().rev().find(|t| !matches!(t, Tok::Space(_))), Some(Tok::Punct(p)) if p == ".") =>

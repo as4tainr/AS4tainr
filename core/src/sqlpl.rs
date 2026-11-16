@@ -2931,6 +2931,10 @@ async fn call_service(
             "END_OF_LINE",
         ],
         "QCMDEXC" => &["COMMAND"],
+        // QSYS2.SET_MONITOR_OPTION (on PUB400 a procedure with one
+        // INTEGER parameter MONITOR_OPTION that completes, called by IBM i
+        // Access Client Solutions' Schemas: tools/golden/rdbdir.txt).
+        "SET_MONITOR_OPTION" => &["MONITOR_OPTION"],
         // SYSTOOLS.LPRINTF (IBM i services): a line of text to the
         // job log.
         "LPRINTF" => &["FORMAT_STRING"],
@@ -3009,7 +3013,9 @@ async fn run_service(
             .position(|p| *p == n)
             .and_then(|i| values[i].clone())
     };
-    if name == "QCMDEXC" {
+    if name == "SET_MONITOR_OPTION" {
+        // as4tainr has no database monitor: nothing to set.
+    } else if name == "QCMDEXC" {
         let cmd = get("COMMAND").ok_or_else(|| anyhow!("SQL0204: QCMDEXC needs a command."))?;
         run_command(env, &cmd).await?;
     } else if name == "LPRINTF" {
