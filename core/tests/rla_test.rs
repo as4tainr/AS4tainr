@@ -1995,6 +1995,31 @@ UPDATE {lib}.CUSTMAST SET CUSBAL = CUSBAL WHERE CUSNO = 4;"
         other => panic!("unexpected {other:?}"),
     }
 
+    // QIWS/QZDGDBLL, as IBM i Access Client Solutions' Schemas calls it
+    // (P1 '1', the user, blanks: AS4TAINR_HOSTDB_TRACE 2026-11-16): the
+    // libraries of the library list's user part and the current library,
+    // the system name and text blank padded to 10 and 50, ASP *SYSBAS
+    // (PUB400, tools/golden/schemas.txt, s_call1); P1 '2' none (s_call2).
+    match run("CALL QIWS.QZDGDBLL('1', 'QSECOFR', '', 0)".into())
+        .await
+        .unwrap()
+    {
+        SqlOut::Rows { rows, .. } => {
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0][0], format!("{lib:<10}"));
+            assert_eq!(rows[0][1].len(), 50);
+            assert_eq!(rows[0][2], "*SYSBAS   ");
+            assert_eq!(rows[0][3], lib);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(!matches!(
+        run("CALL QIWS.QZDGDBLL('2', 'QSECOFR', '', 0)".into())
+            .await
+            .unwrap(),
+        SqlOut::Rows { .. }
+    ));
+
     // DROP: the procedure is gone (SQL0440).
     job.run("RUNSQL SQL('DROP PROCEDURE CHECKAMT')")
         .await

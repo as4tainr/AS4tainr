@@ -2735,8 +2735,15 @@ fn find_system(name: &str) -> Option<Routine> {
 /// IBM i Access Client Solutions' Schemas calls to list schemas (no
 /// public documentation; its parameters as QSYS2.SYSPARMS shows them on
 /// PUB400, tools/golden/schemas.txt: P1 CHAR(2), P2 CHAR(10), P3
-/// CHAR(10) in, P4 SMALLINT out). What it returns is not known yet: it
-/// returns no rows and P4 0 (fidelity-gaps).
+/// CHAR(10) in, P4 SMALLINT out, one result set). As PUB400 answered it
+/// (s_call1-3): P4 0; for P1 '1' (what ACS passes, with the user and
+/// blanks) a result set of the libraries in the user part of the job's
+/// library list (QGPL, GAMES400 there), in its order, without QTEMP:
+/// SYSTEM_SCHEMA_NAME VARCHAR(10) and SCHEMA_TEXT VARCHAR(50) blank
+/// padded to their lengths, SCHEMA_ASP_NAME '*SYSBAS' padded to 10,
+/// SCHEMA_NAME, SCHEMA_OWNER, SCHEMA_CREATOR (*IBM for QGPL, owned by
+/// QSYS); for P1 '0' or '2' none. The current library is listed too
+/// (PUB400's job showed none: fidelity-gaps).
 fn system_procedure(name: &str, kind: &str) -> Option<Routine> {
     if kind != "PROCEDURE" || name != "QIWS/QZDGDBLL" {
         return None;
@@ -2759,7 +2766,25 @@ fn system_procedure(name: &str, kind: &str) -> Option<Routine> {
         ],
         returns: None,
         result_sets: 1,
-        body: "BEGIN SET P4 = 0; END".into(),
+        body: "BEGIN
+  DECLARE C1 CURSOR WITH RETURN FOR
+    SELECT CAST(RPAD(S.SYSTEM_SCHEMA_NAME, 10) AS VARCHAR(10)) AS SYSTEM_SCHEMA_NAME,
+           CAST(RPAD(COALESCE(S.SCHEMA_TEXT, ''), 50) AS VARCHAR(50)) AS SCHEMA_TEXT,
+           CAST('*SYSBAS   ' AS VARCHAR(10)) AS SCHEMA_ASP_NAME,
+           CAST(S.SCHEMA_NAME AS VARCHAR(128)) AS SCHEMA_NAME,
+           CAST(S.SCHEMA_OWNER AS VARCHAR(128)) AS SCHEMA_OWNER,
+           CAST(CASE WHEN S.SCHEMA_OWNER = 'QSYS' THEN '*IBM' ELSE S.SCHEMA_CREATOR END
+                AS VARCHAR(128)) AS SCHEMA_CREATOR
+      FROM QSYS2.LIBRARY_LIST_INFO L
+      JOIN QSYS2.SYSSCHEMAS S ON S.SCHEMA_NAME = L.SCHEMA_NAME
+     WHERE L.TYPE IN ('USER', 'CURRENT') AND L.SCHEMA_NAME <> 'QTEMP'
+     ORDER BY L.ORDINAL_POSITION;
+  SET P4 = 0;
+  IF P1 = '1' THEN
+    OPEN C1;
+  END IF;
+END"
+        .into(),
         external: None,
     })
 }
