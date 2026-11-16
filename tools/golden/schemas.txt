@@ -10,3 +10,8 @@ s_rtn2|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT SPECIFIC_NAME, ROUTINE_TYPE, EXTE
 s_all2|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT ROUTINE_NAME, ROUTINE_TYPE, EXTERNAL_NAME, MAX_DYNAMIC_RESULT_SETS, IN_PARMS, OUT_PARMS FROM QSYS2.SYSROUTINES WHERE ROUTINE_SCHEMA = 'QIWS' ORDER BY ROUTINE_NAME\""
 s_javac|!cd /home/AS4TRAINR/gld && setccsid 819 GldCall.java && /QOpenSys/usr/bin/qsh -c "cd /home/AS4TRAINR/gld && javac -encoding ISO8859-1 GldCall.java" ; ls -l /home/AS4TRAINR/gld/GldCall.class
 s_call0|!cd /home/AS4TRAINR/gld && /QOpenSys/usr/bin/qsh -c "java -cp /home/AS4TRAINR/gld:/QIBM/ProdData/OS400/jt400/lib/jt400Native.jar GldCall 'CALL QIWS.QZDGDBLL(?, ?, ?, ?)' '' '' ''"
+# As ACS's Schemas calls it (AS4TAINR_HOSTDB_TRACE 2026-11-16: P1 '1',
+# P2 the signed-on user, P3 blanks), then P1 '2' and '0' for comparison.
+s_call1|!cd /home/AS4TRAINR/gld && /QOpenSys/usr/bin/qsh -c "java -cp /home/AS4TRAINR/gld:/QIBM/ProdData/OS400/jt400/lib/jt400Native.jar GldCall 'CALL QIWS.QZDGDBLL(?, ?, ?, ?)' '1' 'AS4TRAINR' ''"
+s_call2|!cd /home/AS4TRAINR/gld && /QOpenSys/usr/bin/qsh -c "java -cp /home/AS4TRAINR/gld:/QIBM/ProdData/OS400/jt400/lib/jt400Native.jar GldCall 'CALL QIWS.QZDGDBLL(?, ?, ?, ?)' '2' 'AS4TRAINR' ''"
+s_call3|!cd /home/AS4TRAINR/gld && /QOpenSys/usr/bin/qsh -c "java -cp /home/AS4TRAINR/gld:/QIBM/ProdData/OS400/jt400/lib/jt400Native.jar GldCall 'CALL QIWS.QZDGDBLL(?, ?, ?, ?)' '0' 'AS4TRAINR' ''"
