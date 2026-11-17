@@ -2447,6 +2447,38 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
             "{system}|||*LOCAL||||||C0|||0|446|*LOCAL|LOCAL|AVAILABLE|DES|N"
         )]
     );
+    // QSYS2.DELIMIT_NAME, as PUB400 gave it (tools/golden/tables.txt,
+    // t_delim): ordinary identifiers as they are, the rest between quotes.
+    assert_eq!(
+        rows("SELECT N, QSYS2.DELIMIT_NAME(N) FROM (VALUES 'CUSTMAST', 'custmast', 'Cust Mast', 'A\"B', '1ABC', 'A$#@', '_X', 'SELECT', 'ORDER', 'CUSTMAST  ', 'A.B', 'QGPL', 'A_1') AS T(N)".into()).await,
+        [
+            "CUSTMAST|CUSTMAST",
+            "custmast|\"custmast\"",
+            "Cust Mast|\"Cust Mast\"",
+            "A\"B|\"A\"\"B\"",
+            "1ABC|\"1ABC\"",
+            "A$#@|A$#@",
+            "_X|\"_X\"",
+            "SELECT|\"SELECT\"",
+            "ORDER|\"ORDER\"",
+            "CUSTMAST|CUSTMAST",
+            "A.B|\"A.B\"",
+            "QGPL|QGPL",
+            "A_1|A_1"
+        ]
+    );
+    // IBM i Access Client Solutions' table list (AS4TAINR_HOSTDB_TRACE
+    // 2026-11-16): SYSTABLES by its system column names (NAME, SYS_TNAME,
+    // CREATOR, TYPE, PART_TABLE, LABEL; PUB400's SYSCOLUMNS, t_cols) and
+    // TEMPORAL_TYPE N for an ordinary table, joined to SYSPERIODS (t_acs);
+    // CUSTMAST's text from its DDS (samples).
+    assert_eq!(
+        rows(format!(
+            "SELECT QSYS2.DELIMIT_NAME(T.NAME) \"Name\", T.SYS_TNAME \"System Name\", T.CREATOR, T.TEMPORAL_TYPE, T.TYPE, T.PART_TABLE, CASE P.VERSIONING_STATUS WHEN 'E' THEN 'Enabled' ELSE '' END, CASE WHEN T.LABEL IS NULL THEN '' ELSE TRIM(T.LABEL) END FROM QSYS2.SYSTABLES T LEFT OUTER JOIN QSYS2.SYSPERIODS P ON T.TABLE_SCHEMA = P.TABLE_SCHEMA AND T.NAME = P.TABLE_NAME AND T.TYPE IN ('T', 'P', 'M') WHERE T.TABLE_SCHEMA = '{lib}' AND T.TYPE IN ('T', 'P', 'M') AND T.NAME IN ('CUSTMAST', 'ITEMS') ORDER BY 1 ASC"
+        ))
+        .await,
+        ["CUSTMAST|CUSTMAST|QSECOFR|N|P|NO||Customer master", "ITEMS|ITEMS|QSECOFR|N|T|NO||"]
+    );
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,

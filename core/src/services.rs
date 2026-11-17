@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 64";
+const VERSION: &str = "as4tainr services 65";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -155,7 +155,15 @@ SELECT CAST(coalesce(f.sql_name, o.name) AS varchar(128)) COLLATE "C" AS table_n
        CAST(o.owner AS varchar(128)) COLLATE "C" AS table_definer,
        CAST(NULL AS char(1)) COLLATE "C" AS mqt_restore_deferred,
        CAST(NULL AS char(1)) COLLATE "C" AS rounding_mode,
-       CAST(' ' AS char(1)) COLLATE "C" AS control
+       CAST(' ' AS char(1)) COLLATE "C" AS control,
+       -- S a system-period temporal table, H its history table, N
+       -- neither (PUB400, tools/golden/tables.txt t_acs, t_periods).
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM as4tainr.temporal_tables tt
+                               WHERE tt.library = o.library AND tt.file = o.name) THEN 'S'
+                 WHEN EXISTS (SELECT 1 FROM as4tainr.temporal_tables tt
+                               WHERE tt.history_lib = o.library AND tt.history_file = o.name) THEN 'H'
+                 ELSE 'N' END AS char(1)) COLLATE "C" AS temporal_type,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS restrict_on_drop
 FROM as4tainr.objects o
 LEFT JOIN as4tainr.files f ON f.library = o.library AND f.name = o.name
 WHERE o.objtype = '*FILE' AND o.attribute IN ('PF', 'LF', 'PF-SRC')
@@ -195,7 +203,9 @@ SELECT
        CAST('QSYS' AS varchar(128)) COLLATE "C" AS table_definer,
        CAST(NULL AS char(1)) COLLATE "C" AS mqt_restore_deferred,
        CAST(NULL AS char(1)) COLLATE "C" AS rounding_mode,
-       CAST(' ' AS char(1)) COLLATE "C" AS control
+       CAST(' ' AS char(1)) COLLATE "C" AS control,
+       CAST('N' AS char(1)) COLLATE "C" AS temporal_type,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS restrict_on_drop
 FROM pg_catalog.pg_views v
 WHERE v.schemaname IN ('qsys2', 'systools');
 
@@ -268,6 +278,57 @@ SELECT CAST(as4tainr_svc.system_name() AS varchar(18)) COLLATE "C" AS catalog_na
        CAST(NULL AS varchar(10)) COLLATE "C" AS rdbaspgrp,
        CAST(NULL AS varchar(10)) COLLATE "C" AS rdbaspnum,
        CAST(NULL AS varchar(50)) COLLATE "C" AS rdbtext;
+
+-- SYSPERIODS: the periods of system-period temporal tables (columns and
+-- types: QSYS2.SYSCOLUMNS on PUB400, tools/golden/tables.txt t_cols;
+-- values as its rows show them, t_periods): SYSTEM_TIME, period type S,
+-- the history table, ON DELETE ADD EXTRA ROW and versioning status E
+-- (enabled) when versioning was added, else null.
+CREATE OR REPLACE VIEW qsys2.sysperiods AS
+SELECT CAST('SYSTEM_TIME' AS varchar(128)) COLLATE "C" AS period_name,
+       CAST(t.library AS varchar(128)) COLLATE "C" AS table_schema,
+       CAST(coalesce(f.sql_name, t.file) AS varchar(128)) COLLATE "C" AS table_name,
+       CAST(upper(t.begin_col) AS varchar(128)) COLLATE "C" AS begin_column_name,
+       CAST(upper(t.end_col) AS varchar(128)) COLLATE "C" AS end_column_name,
+       CAST('S' AS char(1)) COLLATE "C" AS period_type,
+       CAST(t.history_lib AS varchar(128)) COLLATE "C" AS history_table_schema,
+       CAST(CASE WHEN t.history_file IS NOT NULL THEN coalesce(h.sql_name, t.history_file) END
+            AS varchar(128)) COLLATE "C" AS history_table_name,
+       CAST(CASE WHEN t.history_file IS NOT NULL THEN CASE WHEN t.extra_row THEN 'YES' ELSE 'NO' END END
+            AS varchar(3)) COLLATE "C" AS on_delete_add_extra_row,
+       CAST(CASE WHEN t.history_file IS NOT NULL THEN 'E' END AS char(1)) COLLATE "C" AS versioning_status,
+       CAST(t.library AS char(10)) COLLATE "C" AS system_table_schema,
+       CAST(t.file AS char(10)) COLLATE "C" AS system_table_name,
+       CAST(t.history_lib AS char(10)) COLLATE "C" AS system_history_table_schema,
+       CAST(t.history_file AS char(10)) COLLATE "C" AS system_history_table_name,
+       CAST(coalesce((SELECT ff.name FROM as4tainr.file_fields ff
+                       WHERE ff.library = t.library AND ff.file = t.file
+                         AND upper(coalesce(ff.alias, ff.name)) = upper(t.begin_col) LIMIT 1),
+                     upper(left(t.begin_col, 10))) AS char(10)) COLLATE "C" AS system_begin_column_name,
+       CAST(coalesce((SELECT ff.name FROM as4tainr.file_fields ff
+                       WHERE ff.library = t.library AND ff.file = t.file
+                         AND upper(coalesce(ff.alias, ff.name)) = upper(t.end_col) LIMIT 1),
+                     upper(left(t.end_col, 10))) AS char(10)) COLLATE "C" AS system_end_column_name
+  FROM as4tainr.temporal_tables t
+  LEFT JOIN as4tainr.files f ON f.library = t.library AND f.name = t.file
+  LEFT JOIN as4tainr.files h ON h.library = t.history_lib AND h.name = t.history_file;
+
+-- QSYS2.DELIMIT_NAME (a function of QSYS2, its parameter INNAME
+-- VARCHAR(128), result VARCHAR(258): SYSROUTINES and SYSPARMS on PUB400,
+-- tools/golden/tables.txt): the name without trailing blanks as it is
+-- when it is an ordinary identifier (A-Z, $, # or @ first, then those,
+-- digits and _) and not a reserved word, else between quotes with each
+-- quote doubled (CUSTMAST, A$#@, A_1, QGPL as they are; custmast, Cust
+-- Mast, A"B -> "A""B", 1ABC, _X, A.B, SELECT, ORDER quoted: t_delim).
+-- The reserved words: those PUB400 delimited (t_delim, t_acs).
+CREATE OR REPLACE FUNCTION qsys2.delimit_name(inname varchar) RETURNS varchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
+  SELECT CASE WHEN n ~ '^[A-Z$#@][A-Z0-9_$#@]*$'
+               AND n NOT IN ('ORDER', 'SELECT', 'SOURCE', 'USER')
+              THEN n
+              ELSE '"' || replace(n, '"', '""') || '"' END
+    FROM (SELECT rtrim(inname, ' ') AS n) AS x
+$as4tainr$;
 
 -- SYSCOLUMNS: the columns of tables, physical and logical files and views.
 CREATE OR REPLACE VIEW qsys2.syscolumns AS
@@ -663,7 +724,8 @@ pub async fn init(client: &Client) -> Result<()> {
              GRANT USAGE ON SCHEMA systools TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION systools.spooled_file_data(varchar, varchar, integer) TO {SQL_ROLE};
              GRANT USAGE ON SCHEMA qsys TO {SQL_ROLE};
-             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs TO {SQL_ROLE};
+             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods TO {SQL_ROLE};
+             GRANT EXECUTE ON FUNCTION qsys2.delimit_name(varchar) TO {SQL_ROLE};
              GRANT SELECT ON qsys2.sysschemas, qsys2.systables, qsys2.syscolumns,
                    qsys2.sysindexes, qsys2.syskeys, qsys2.sysviews TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION qsys2.object_statistics(varchar, varchar, varchar) TO {SQL_ROLE};
@@ -677,6 +739,85 @@ pub async fn init(client: &Client) -> Result<()> {
         ).replace(" COLLATE \"C\"", &coll))
         .await
         .context("creating the QSYS2 services")?;
+    system_column_names(client).await?;
+    Ok(())
+}
+
+/// The system column names of the QSYS2 catalog views where they differ
+/// from the SQL names: (view, "SQL/SYSTEM ..."), from QSYS2.SYSCOLUMNS on
+/// PUB400 (tools/golden/tables.txt, t_cols, 2026-11-16).
+const SYSTEM_COLUMN_NAMES: &[(&str, &str)] = &[
+    ("SYSCOLUMNS", "COLUMN_NAME/NAME TABLE_NAME/TBNAME TABLE_OWNER/TBCREATOR ORDINAL_POSITION/COLNO DATA_TYPE/COLTYPE NUMERIC_SCALE/SCALE IS_NULLABLE/NULLS IS_UPDATABLE/UPDATES LONG_COMMENT/REMARKS HAS_DEFAULT/DEFAULT COLUMN_HEADING/LABEL NUMERIC_PRECISION/PRECISION TABLE_SCHEMA/DBNAME COLUMN_DEFAULT/DFTVALUE CHARACTER_MAXIMUM_LENGTH/CHARLEN CHARACTER_OCTET_LENGTH/CHARBYTE NUMERIC_PRECISION_RADIX/RADIX DATETIME_PRECISION/DATPRC COLUMN_TEXT/LABELTEXT SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME USER_DEFINED_TYPE_SCHEMA/TYPESCHEMA USER_DEFINED_TYPE_NAME/TYPENAME IS_IDENTITY/IDENTITY IDENTITY_GENERATION/GENERATED IDENTITY_START/START IDENTITY_INCREMENT/INCREMENT IDENTITY_MINIMUM/MINVALUE IDENTITY_MAXIMUM/MAXVALUE IDENTITY_CYCLE/CYCLE IDENTITY_CACHE/CACHE IDENTITY_ORDER/ORDER COLUMN_EXPRESSION/EXPRESSION HAS_FLDPROC/FLDPROC"),
+    ("SYSCST", "CONSTRAINT_SCHEMA/CDBNAME CONSTRAINT_NAME/RELNAME CONSTRAINT_TYPE/TYPE TABLE_SCHEMA/TDBNAME TABLE_NAME/TBNAME IS_DEFERRABLE/ISDEFER INITIALLY_DEFERRED/INITDEFER SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME CONSTRAINT_KEYS/COLCOUNT IASP_NUMBER/IASPNUMBER CONSTRAINT_STATE/CST_STATE CHECK_PENDING/CHECKFLAG CONSTRAINT_TEXT/LABEL LONG_COMMENT/REMARKS SYSTEM_CONSTRAINT_SCHEMA/SYS_CDNAME"),
+    ("SYSINDEXES", "INDEX_NAME/NAME INDEX_OWNER/CREATOR TABLE_NAME/TBNAME TABLE_OWNER/TBCREATOR TABLE_SCHEMA/TBDBNAME IS_UNIQUE/UNIQUERULE COLUMN_COUNT/COLCOUNT INDEX_SCHEMA/DBNAME SYSTEM_INDEX_NAME/SYS_IXNAME SYSTEM_INDEX_SCHEMA/SYS_IDNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME LONG_COMMENT/REMARKS IASP_NUMBER/IASPNUMBER INDEX_TEXT/LABEL IS_SPANNING_INDEX/SPANNING INDEX_DEFINER/DEFINER ROUNDING_MODE/DECFLTRND INDEX_HAS_SEARCH_CONDITION/IXHASWHERE SEARCH_CONDITION_HAS_UDF/IXWHEREUDF SEARCH_CONDITION/IXWHERECON INDEX_HAS_INCLUDE_EXPRESSION/IXHASINCEX INCLUDE_EXPRESSION/IXINCEXPR CREATE_TIMESTAMP/CREATED RESTRICT_ON_DROP/DROPRULE"),
+    ("SYSKEYCST", "CONSTRAINT_SCHEMA/CDBNAME CONSTRAINT_NAME/RELNAME TABLE_SCHEMA/TDBNAME TABLE_NAME/TBNAME COLUMN_NAME/COLNAME ORDINAL_POSITION/COLSEQ COLUMN_POSITION/COLNO TABLE_OWNER/CREATOR SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME SYSTEM_CONSTRAINT_SCHEMA/SYS_CDNAME"),
+    ("SYSKEYS", "INDEX_NAME/IXNAME INDEX_OWNER/IXCREATOR COLUMN_NAME/COLNAME COLUMN_POSITION/COLNO ORDINAL_POSITION/COLSEQ INDEX_SCHEMA/IXDBNAME SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_INDEX_NAME/SYS_IXNAME SYSTEM_INDEX_SCHEMA/SYS_IDNAME COLUMN_IS_EXPRESSION/IXISEXP EXPRESSION_HAS_UDF/IXEXPUDF KEY_EXPRESSION/IXKEYEXP"),
+    ("SYSPARMS", "SPECIFIC_SCHEMA/SPECSCHEMA SPECIFIC_NAME/SPECNAME ORDINAL_POSITION/PARMNO PARAMETER_MODE/PARMMODE PARAMETER_NAME/PARMNAME NUMERIC_SCALE/SCALE NUMERIC_PRECISION/PRECISION CHARACTER_MAXIMUM_LENGTH/CHARLEN CHARACTER_OCTET_LENGTH/CHARBYTE NUMERIC_PRECISION_RADIX/RADIX DATETIME_PRECISION/DATPRC IS_NULLABLE/NULLS LONG_COMMENT/REMARKS ROW_TYPE/ROWTYPE DATA_TYPE_SCHEMA/TYPESCHEMA DATA_TYPE_NAME/TYPENAME AS_LOCATOR/ASLOCATOR IASP_NUMBER/IASPNUMBER NORMALIZE_DATA/NORMALIZE"),
+    ("SYSPERIODS", "PERIOD_NAME/PERIODNAME TABLE_SCHEMA/DBNAME TABLE_NAME/TBNAME BEGIN_COLUMN_NAME/BGNCOLNAME END_COLUMN_NAME/ENDCOLNAME PERIOD_TYPE/PERIODTYPE HISTORY_TABLE_SCHEMA/HSTDBNAME HISTORY_TABLE_NAME/HSTTBNAME ON_DELETE_ADD_EXTRA_ROW/ADD_ROW VERSIONING_STATUS/VERSIONSTS SYSTEM_TABLE_SCHEMA/SYS_DNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_HISTORY_TABLE_SCHEMA/SYSHSTLIB SYSTEM_HISTORY_TABLE_NAME/SYSHSTNAME SYSTEM_BEGIN_COLUMN_NAME/SYSBGNCOL SYSTEM_END_COLUMN_NAME/SYSENDCOL"),
+    ("SYSROUTINES", "SPECIFIC_SCHEMA/SPECSCHEMA SPECIFIC_NAME/SPECNAME ROUTINE_SCHEMA/RTNSCHEMA ROUTINE_NAME/RTNNAME ROUTINE_TYPE/RTNTYPE ROUTINE_CREATED/RTNCREATE ROUTINE_DEFINER/DEFINER ROUTINE_BODY/BODY EXTERNAL_NAME/EXTNAME EXTERNAL_LANGUAGE/LANGUAGE PARAMETER_STYLE/PARM_STYLE IS_DETERMINISTIC/DETERMINE SQL_DATA_ACCESS/DATAACCESS PARM_SIGNATURE/SIGNATURE NUMBER_OF_RESULTS/NUMRESULTS MAX_DYNAMIC_RESULT_SETS/RESULTS INOUT_PARMS/INOUT_PARM LONG_COMMENT/REMARKS ROUTINE_DEFINITION/ROUTINEDEF FUNCTION_ORIGIN/ORIGIN FUNCTION_TYPE/TYPE EXTERNAL_ACTION/EXT_ACTION IS_NULL_CALL/NULL_CALL SCRATCH_PAD/SCRATCHPAD PARALLELIZABLE/PARALLEL SOURCE_SPECIFIC_SCHEMA/SRCSCHEMA SOURCE_SPECIFIC_NAME/SRCNAME IS_USER_DEFINED_CAST/CAST_FUNC CARDINALITY/CARD COMMIT_ON_RETURN/CMTONRET IASP_NUMBER/IASPNUMBER NEW_SAVEPOINT_LEVEL/NEWSAVEPTL LAST_ALTERED/ALTEREDTS ROUNDING_MODE/DECFLTRND ROUTINE_TEXT/LABEL ROUTINE_ENVIRONMENT/RTN_ENV ROUTINE_DEFAULT_QDT/RTNDFTQDT ROUTINE_BIND_OPTION/BINDOPT RESTRICT_ON_DROP/DROPRULE"),
+    ("SYSSCHEMAS", "SCHEMA_NAME/NAME SCHEMA_OWNER/OWNER SCHEMA_CREATOR/CREATOR CREATION_TIMESTAMP/TIMESTAMP SCHEMA_SIZE/SIZE SCHEMA_TEXT/LABEL SYSTEM_SCHEMA_NAME/SYS_NAME IASP_NUMBER/IASPNUMBER"),
+    ("SYSSEQUENCES", "SEQUENCE_SCHEMA/SEQSCHEMA SEQUENCE_NAME/SEQNAME MAXIMUM_VALUE/MAXVALUE MINIMUM_VALUE/MINVALUE CYCLE_OPTION/CYCLE NUMERIC_PRECISION/PRECISION USER_DEFINED_TYPE_SCHEMA/TYPESCHEMA USER_DEFINED_TYPE_NAME/TYPENAME MAXASSIGNEDVAL/MAXASNVAL SEQUENCE_DEFINER/DEFINER SEQUENCE_CREATED/CREATEDTS LAST_ALTERED_TIMESTAMP/ALTEREDTS SEQUENCE_TEXT/LABEL LONG_COMMENT/REMARKS SYSTEM_SEQ_SCHEMA/SYSSCHEMA SYSTEM_SEQ_NAME/SYSSNAME IASP_NUMBER/IASPNUMBER"),
+    ("SYSTABLES", "TABLE_NAME/NAME TABLE_OWNER/CREATOR TABLE_TYPE/TYPE COLUMN_COUNT/COLCOUNT ROW_LENGTH/RECLENGTH TABLE_TEXT/LABEL LONG_COMMENT/REMARKS TABLE_SCHEMA/DBNAME LAST_ALTERED_TIMESTAMP/ALTEREDTS SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME FILE_TYPE/FILETYPE BASE_TABLE_CATALOG/LOCATION BASE_TABLE_SCHEMA/TBDBNAME BASE_TABLE_NAME/TBNAME BASE_TABLE_MEMBER/TBMEMBER SYSTEM_TABLE/SYSTABLE SELECT_OMIT/SELECTOMIT IS_INSERTABLE_INTO/INSERTABLE IASP_NUMBER/IASPNUMBER MAINTENANCE/MAINTAIN REFRESH_TIME/REFRESHDTS MQT_DEFINITION/MQTDEF PARTITION_TABLE/PART_TABLE TABLE_DEFINER/DEFINER MQT_RESTORE_DEFERRED/MQTRSTDFR ROUNDING_MODE/DECFLTRND TEMPORAL_TYPE/TEMPORALTY RESTRICT_ON_DROP/DROPRULE"),
+    ("SYSTRIGGERS", "TRIGGER_SCHEMA/TRIGSCHEMA TRIGGER_NAME/TRIGNAME EVENT_MANIPULATION/TRIGEVENT EVENT_OBJECT_SCHEMA/TABSCHEMA EVENT_OBJECT_TABLE/TABNAME ACTION_ORDER/ORDERSEQNO ACTION_CONDITION/CONDITION ACTION_STATEMENT/TEXT ACTION_ORIENTATION/GRANULAR ACTION_TIMING/TRIGTIME TRIGGER_MODE/TRIGMODE ACTION_REFERENCE_OLD_ROW/OLD_ROW ACTION_REFERENCE_NEW_ROW/NEW_ROW ACTION_REFERENCE_OLD_TABLE/OLD_TABLE ACTION_REFERENCE_NEW_TABLE/NEW_TABLE CREATED/CREATE_DTS TRIGGER_PROGRAM_NAME/TRIGPGM TRIGGER_PROGRAM_LIBRARY/TRIGPGMLIB THREADSAFE/THDSAFE MULTITHREADED_JOB_ACTION/MLTTHDACN ALLOW_REPEATED_CHANGE/ALWREPCHG TRIGGER_UPDATE_CONDITION/TRGUPDCND TRIGGER_DEFINER/DEFINER TRIGGER_TEXT/LABEL LONG_COMMENT/REMARKS ROUNDING_MODE/DECFLTRND SYSTEM_TRIGGER_SCHEMA/SYS_TDNAME SYSTEM_EVENT_OBJECT_SCHEMA/SYS_DNAME SYSTEM_EVENT_OBJECT_TABLE/SYS_TNAME LAST_ALTERED/ALTEREDTS EVENTUPDATE/EVENT_U EVENTINSERT/EVENT_I EVENTDELETE/EVENT_D TRIGGER_BIND_OPTION/BINDOPT"),
+    ("SYSVIEWS", "TABLE_NAME/NAME VIEW_OWNER/CREATOR CHECK_OPTION/CHECK VIEW_DEFINITION/TEXT IS_UPDATABLE/UPDATES TABLE_SCHEMA/DBNAME SYSTEM_VIEW_NAME/SYS_VNAME SYSTEM_VIEW_SCHEMA/SYS_VDNAME IS_INSERTABLE_INTO/INSERTABLE IASP_NUMBER/IASPNUMBER IS_DELETABLE/DELETES VIEW_DEFINER/DEFINER ROUNDING_MODE/DECFLTRND"),
+];
+
+/// Each catalog view's system column names as more columns at its end
+/// (the view again over its own definition): a query can name a column
+/// either way, as IBM i Access Client Solutions' Schemas does (T.NAME,
+/// T.SYS_TNAME). SELECT * shows these columns too (fidelity-gaps).
+async fn system_column_names(client: &Client) -> Result<()> {
+    for (view, pairs) in SYSTEM_COLUMN_NAMES {
+        let v = view.to_ascii_lowercase();
+        let cols: Vec<String> = client
+            .query(
+                "SELECT attname::text FROM pg_attribute
+                  WHERE attrelid = to_regclass('qsys2.' || $1) AND attnum > 0 AND NOT attisdropped",
+                &[&v],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if cols.is_empty() {
+            continue;
+        }
+        let mut extra: Vec<String> = Vec::new();
+        let mut names = cols.clone();
+        for p in pairs.split_whitespace() {
+            let Some((sql, sys)) = p.split_once('/') else {
+                continue;
+            };
+            let (sql, sys) = (sql.to_ascii_lowercase(), sys.to_ascii_lowercase());
+            if cols.contains(&sql) && !names.contains(&sys) {
+                extra.push(format!(
+                    "b.{} AS {}",
+                    crate::catalog::ident(&sql),
+                    crate::catalog::ident(&sys)
+                ));
+                names.push(sys);
+            }
+        }
+        if extra.is_empty() {
+            continue;
+        }
+        let def: String = client
+            .query_one(
+                "SELECT pg_get_viewdef(to_regclass('qsys2.' || $1), true)",
+                &[&v],
+            )
+            .await?
+            .get(0);
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE VIEW qsys2.{} AS SELECT b.*, {} FROM ({}) AS b",
+                crate::catalog::ident(&v),
+                extra.join(", "),
+                def.trim().trim_end_matches(';')
+            ))
+            .await
+            .with_context(|| format!("system column names of QSYS2.{view}"))?;
+    }
     Ok(())
 }
 
