@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 66";
+const VERSION: &str = "as4tainr services 67";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -401,7 +401,11 @@ SELECT CAST(coalesce(ff.alias, ff.name) AS varchar(128)) COLLATE "C" AS column_n
                  -- field without DFT gets blanks or zero.
                  WHEN ff.dft = '"Required"' THEN 'N'
                  ELSE 'Y' END AS char(1)) COLLATE "C" AS has_default,
-       CAST(NULL AS varchar(60)) COLLATE "C" AS column_heading,
+       -- The column's name when it has no COLHDG (PUB400's SYSCOLUMNS2 for
+       -- an SQL table, tools/golden/columns.txt c_acs); COLHDG's headings
+       -- are not given (fidelity-gaps).
+       CAST(CASE WHEN ff.ref_keywords ~* 'COLHDG' THEN NULL
+                 ELSE coalesce(ff.alias, ff.name) END AS varchar(60)) COLLATE "C" AS column_heading,
        CAST(as4tainr_svc.field_bytes(ff.data_type, ff.length, ff.decimals, ff.flt_double, ff.varlen) AS integer) AS storage,
        CAST(CASE WHEN ff.data_type IN ('P', 'S') THEN ff.length
                  WHEN ff.data_type = 'B' THEN CASE WHEN ff.decimals > 0 THEN ff.length
@@ -523,6 +527,76 @@ SELECT CAST(coalesce(f.sql_name, o.name) AS varchar(128)) COLLATE "C" AS table_n
 FROM as4tainr.objects o
 JOIN as4tainr.files f ON f.library = o.library AND f.name = o.name AND f.view IS NOT NULL
 WHERE o.objtype = '*FILE';
+
+-- SYSCOLUMNS2: SYSCOLUMNS's columns and 26 more (columns and types:
+-- QSYS2.SYSCOLUMNS on PUB400, tools/golden/columns.txt c_cols; values as
+-- it gave them for an SQL table and a DDS file, c_acs, c_dds): INLINE_LENGTH
+-- 0 for a varying-length column, else null; DDS_TYPE the DDS data type
+-- (B binary for INTEGER, A character, P packed, L date, as PUB400 showed;
+-- the others by the DDS data types); NORMALIZE, the datalink columns,
+-- formats, reference and edit columns null; buffer length and position
+-- the column's bytes in the record.
+CREATE OR REPLACE VIEW qsys2.syscolumns2 AS
+SELECT c.column_name, c.table_name, c.table_owner, c.ordinal_position, c.data_type, c.length, c.numeric_scale, c.is_nullable, c.is_updatable, c.long_comment, c.has_default, c.column_heading, c.storage, c.numeric_precision, c.ccsid, c.table_schema, c.column_default, c.character_maximum_length, c.character_octet_length, c.numeric_precision_radix, c.datetime_precision, c.column_text, c.system_column_name, c.system_table_name, c.system_table_schema, c.user_defined_type_schema, c.user_defined_type_name, c.is_identity, c.identity_generation, c.identity_start, c.identity_increment, c.identity_minimum, c.identity_maximum, c.identity_cycle, c.identity_cache, c.identity_order, c.column_expression, c.hidden, c.has_fldproc,
+       CAST(CASE WHEN c.data_type IN ('VARCHAR', 'VARG', 'VARBIN') THEN 0 END AS integer) AS inline_length,
+       CAST(NULL AS char(1)) COLLATE "C" AS normalize,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_link_control,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_integrity,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_read_permission,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_write_permission,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_recovery,
+       CAST(NULL AS char(1)) COLLATE "C" AS datalink_unlink_control,
+       CAST(CASE c.data_type WHEN 'CHAR' THEN 'A' WHEN 'VARCHAR' THEN 'A'
+                 WHEN 'GRAPHIC' THEN 'G' WHEN 'VARG' THEN 'G'
+                 WHEN 'DECIMAL' THEN 'P' WHEN 'NUMERIC' THEN 'S'
+                 WHEN 'SMALLINT' THEN 'B' WHEN 'INTEGER' THEN 'B' WHEN 'BIGINT' THEN 'B'
+                 WHEN 'FLOAT' THEN 'F' WHEN 'REAL' THEN 'F' WHEN 'DOUBLE' THEN 'F'
+                 WHEN 'DATE' THEN 'L' WHEN 'TIME' THEN 'T' WHEN 'TIMESTMP' THEN 'Z'
+                 WHEN 'BINARY' THEN 'H' WHEN 'VARBIN' THEN 'H' END AS char(1)) COLLATE "C" AS dds_type,
+       CAST('N' AS char(1)) COLLATE "C" AS secure,
+       CAST(NULL AS char(3)) COLLATE "C" AS date_format,
+       CAST(NULL AS char(1)) COLLATE "C" AS date_separator,
+       CAST(NULL AS char(3)) COLLATE "C" AS time_format,
+       CAST(NULL AS char(1)) COLLATE "C" AS time_separator,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS reference_library,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS reference_file,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS reference_format,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS reference_field,
+       CAST(NULL AS char(1)) COLLATE "C" AS edit_code,
+       CAST(NULL AS char(1)) COLLATE "C" AS edit_code_fill,
+       CAST(NULL AS varchar(65)) COLLATE "C" AS edit_word,
+       CAST('BOTH' AS varchar(5)) COLLATE "C" AS column_usage,
+       CAST(NULL AS integer) AS join_reference,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS internal_field_name,
+       CAST(c.storage AS integer) AS buffer_length,
+       CAST(sum(c.storage) OVER (PARTITION BY c.table_schema, c.table_name ORDER BY c.ordinal_position)
+            - c.storage + 1 AS integer) AS buffer_position
+  FROM qsys2.syscolumns c;
+
+-- SYSFIELDS: the columns that have a field procedure (columns and types:
+-- PUB400's SYSCOLUMNS, c_cols); as4tainr has no field procedures.
+CREATE OR REPLACE VIEW qsys2.sysfields AS
+SELECT CAST(NULL AS varchar(128)) COLLATE "C" AS table_schema,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS table_name,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS column_name,
+       CAST(NULL AS integer) AS ordinal_position,
+       CAST(NULL AS varchar(8)) COLLATE "C" AS data_type,
+       CAST(NULL AS integer) AS length,
+       CAST(NULL AS integer) AS character_maximum_length,
+       CAST(NULL AS integer) AS character_octet_length,
+       CAST(NULL AS integer) AS numeric_scale,
+       CAST(NULL AS integer) AS numeric_precision,
+       CAST(NULL AS integer) AS numeric_precision_radix,
+       CAST(NULL AS integer) AS ccsid,
+       CAST(NULL AS integer) AS datetime_precision,
+       CAST(NULL AS varchar(279)) COLLATE "C" AS field_proc,
+       CAST(NULL AS text) COLLATE "C" AS parmlist,
+       CAST(NULL AS bytea) AS exitparm,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_column_name,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_table_name,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_table_schema
+ WHERE false;
+
 "#;
 
 /// QSYS2.OBJECT_STATISTICS's result columns, in IBM's order: (name, type,
@@ -790,7 +864,7 @@ pub async fn init(client: &Client) -> Result<()> {
              GRANT USAGE ON SCHEMA systools TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION systools.spooled_file_data(varchar, varchar, integer) TO {SQL_ROLE};
              GRANT USAGE ON SCHEMA qsys TO {SQL_ROLE};
-             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods TO {SQL_ROLE};
+             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods, qsys2.syscolumns2, qsys2.sysfields TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION qsys2.delimit_name(varchar) TO {SQL_ROLE};
              GRANT SELECT ON qsys2.sysschemas, qsys2.systables, qsys2.syscolumns,
                    qsys2.sysindexes, qsys2.syskeys, qsys2.sysviews TO {SQL_ROLE};
@@ -811,8 +885,11 @@ pub async fn init(client: &Client) -> Result<()> {
 
 /// The system column names of the QSYS2 catalog views where they differ
 /// from the SQL names: (view, "SQL/SYSTEM ..."), from QSYS2.SYSCOLUMNS on
-/// PUB400 (tools/golden/tables.txt, t_cols, 2026-11-16).
+/// PUB400 (tools/golden/tables.txt, t_cols, 2026-11-16; SYSCOLUMNS2 and
+/// SYSFIELDS: tools/golden/columns.txt, c_cols, 2026-11-18).
 const SYSTEM_COLUMN_NAMES: &[(&str, &str)] = &[
+    ("SYSCOLUMNS2", "COLUMN_NAME/NAME TABLE_NAME/TBNAME TABLE_OWNER/TBCREATOR ORDINAL_POSITION/COLNO DATA_TYPE/COLTYPE NUMERIC_SCALE/SCALE IS_NULLABLE/NULLS IS_UPDATABLE/UPDATES LONG_COMMENT/REMARKS HAS_DEFAULT/DEFAULT COLUMN_HEADING/LABEL NUMERIC_PRECISION/PRECISION TABLE_SCHEMA/DBNAME COLUMN_DEFAULT/DFTVALUE CHARACTER_MAXIMUM_LENGTH/CHARLEN CHARACTER_OCTET_LENGTH/CHARBYTE NUMERIC_PRECISION_RADIX/RADIX DATETIME_PRECISION/DATPRC COLUMN_TEXT/LABELTEXT SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME USER_DEFINED_TYPE_SCHEMA/TYPESCHEMA USER_DEFINED_TYPE_NAME/TYPENAME IS_IDENTITY/IDENTITY IDENTITY_GENERATION/GENERATED IDENTITY_START/START IDENTITY_INCREMENT/INCREMENT IDENTITY_MINIMUM/MINVALUE IDENTITY_MAXIMUM/MAXVALUE IDENTITY_CYCLE/CYCLE IDENTITY_CACHE/CACHE IDENTITY_ORDER/ORDER COLUMN_EXPRESSION/EXPRESSION HAS_FLDPROC/FLDPROC INLINE_LENGTH/ALLOCATE DATALINK_LINK_CONTROL/DL_LINKC DATALINK_INTEGRITY/DL_INTEG DATALINK_READ_PERMISSION/DL_READP DATALINK_WRITE_PERMISSION/DL_WRITEP DATALINK_RECOVERY/DL_RECOVER DATALINK_UNLINK_CONTROL/DL_UNLINKC DATE_FORMAT/DATFMT DATE_SEPARATOR/DATSEP TIME_FORMAT/TIMFMT TIME_SEPARATOR/TIMSEP REFERENCE_LIBRARY/REFFLD_LIB REFERENCE_FILE/REFFLD_FIL REFERENCE_FORMAT/REFFLD_FMT REFERENCE_FIELD/REFFLD EDIT_CODE/EDTCDE EDIT_CODE_FILL/EDTCDEFILL EDIT_WORD/EDTWRD COLUMN_USAGE/USAGE JOIN_REFERENCE/JREF INTERNAL_FIELD_NAME/FIELD_I BUFFER_LENGTH/BUF_LEN BUFFER_POSITION/BUF_POS"),
+    ("SYSFIELDS", "TABLE_SCHEMA/DBNAME TABLE_NAME/TBNAME COLUMN_NAME/NAME ORDINAL_POSITION/COLNO DATA_TYPE/COLTYPE CHARACTER_MAXIMUM_LENGTH/CHARLEN CHARACTER_OCTET_LENGTH/CHARBYTE NUMERIC_SCALE/SCALE NUMERIC_PRECISION/PRECISION NUMERIC_PRECISION_RADIX/RADIX DATETIME_PRECISION/DATPRC FIELD_PROC/FLDPROC SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME"),
     ("SYSCOLUMNS", "COLUMN_NAME/NAME TABLE_NAME/TBNAME TABLE_OWNER/TBCREATOR ORDINAL_POSITION/COLNO DATA_TYPE/COLTYPE NUMERIC_SCALE/SCALE IS_NULLABLE/NULLS IS_UPDATABLE/UPDATES LONG_COMMENT/REMARKS HAS_DEFAULT/DEFAULT COLUMN_HEADING/LABEL NUMERIC_PRECISION/PRECISION TABLE_SCHEMA/DBNAME COLUMN_DEFAULT/DFTVALUE CHARACTER_MAXIMUM_LENGTH/CHARLEN CHARACTER_OCTET_LENGTH/CHARBYTE NUMERIC_PRECISION_RADIX/RADIX DATETIME_PRECISION/DATPRC COLUMN_TEXT/LABELTEXT SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME USER_DEFINED_TYPE_SCHEMA/TYPESCHEMA USER_DEFINED_TYPE_NAME/TYPENAME IS_IDENTITY/IDENTITY IDENTITY_GENERATION/GENERATED IDENTITY_START/START IDENTITY_INCREMENT/INCREMENT IDENTITY_MINIMUM/MINVALUE IDENTITY_MAXIMUM/MAXVALUE IDENTITY_CYCLE/CYCLE IDENTITY_CACHE/CACHE IDENTITY_ORDER/ORDER COLUMN_EXPRESSION/EXPRESSION HAS_FLDPROC/FLDPROC"),
     ("SYSCST", "CONSTRAINT_SCHEMA/CDBNAME CONSTRAINT_NAME/RELNAME CONSTRAINT_TYPE/TYPE TABLE_SCHEMA/TDBNAME TABLE_NAME/TBNAME IS_DEFERRABLE/ISDEFER INITIALLY_DEFERRED/INITDEFER SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME CONSTRAINT_KEYS/COLCOUNT IASP_NUMBER/IASPNUMBER CONSTRAINT_STATE/CST_STATE CHECK_PENDING/CHECKFLAG CONSTRAINT_TEXT/LABEL LONG_COMMENT/REMARKS SYSTEM_CONSTRAINT_SCHEMA/SYS_CDNAME"),
     ("SYSINDEXES", "INDEX_NAME/NAME INDEX_OWNER/CREATOR TABLE_NAME/TBNAME TABLE_OWNER/TBCREATOR TABLE_SCHEMA/TBDBNAME IS_UNIQUE/UNIQUERULE COLUMN_COUNT/COLCOUNT INDEX_SCHEMA/DBNAME SYSTEM_INDEX_NAME/SYS_IXNAME SYSTEM_INDEX_SCHEMA/SYS_IDNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME LONG_COMMENT/REMARKS IASP_NUMBER/IASPNUMBER INDEX_TEXT/LABEL IS_SPANNING_INDEX/SPANNING INDEX_DEFINER/DEFINER ROUNDING_MODE/DECFLTRND INDEX_HAS_SEARCH_CONDITION/IXHASWHERE SEARCH_CONDITION_HAS_UDF/IXWHEREUDF SEARCH_CONDITION/IXWHERECON INDEX_HAS_INCLUDE_EXPRESSION/IXHASINCEX INCLUDE_EXPRESSION/IXINCEXPR CREATE_TIMESTAMP/CREATED RESTRICT_ON_DROP/DROPRULE"),

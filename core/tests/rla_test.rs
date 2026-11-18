@@ -2479,6 +2479,33 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
         .await,
         ["CUSTMAST|CUSTMAST|QSECOFR|N|P|NO||Customer master", "ITEMS|ITEMS|QSECOFR|N|T|NO||"]
     );
+    // SYSCOLUMNS2 by its system names, joined to SYSFIELDS, as IBM i
+    // Access Client Solutions reads a table's columns (QIWS/QZDGDSPF
+    // first): the heading the column's name, DDS type B for INTEGER, A for
+    // VARCHAR, P for DECIMAL, inline length 0 for VARCHAR only, no field
+    // procedure (PUB400, tools/golden/columns.txt c_acs).
+    let r = job
+        .run_sql_script(
+            &format!("CALL QIWS.QZDGDSPF('ITEMS     {lib:<10}', '*FIRST');"),
+            "spf",
+            0,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(r.last().unwrap().contains("0 with errors"), "{r:?}");
+    assert_eq!(
+        rows(format!(
+            "SELECT C.NAME, C.SYS_CNAME, C.COLNO, C.COLTYPE, C.LENGTH, C.NULLS, C.COLUMN_HEADING, COALESCE(CHAR(C.INLINE_LENGTH), '-'), C.DDS_TYPE, C.HIDDEN, C.FLDPROC, COALESCE(F.FIELD_PROC, '-'), C.BUF_LEN, C.BUF_POS FROM QSYS2.SYSCOLUMNS2 C LEFT OUTER JOIN QSYS2.SYSFIELDS F ON F.DBNAME = C.DBNAME AND F.TBNAME = C.TBNAME AND F.NAME = C.NAME WHERE C.DBNAME = '{lib}' AND C.TBNAME = 'ITEMS' ORDER BY C.COLNO"
+        ))
+        .await,
+        [
+            "ID|ID|1|INTEGER|4|N|ID|-|B|N|N|-|4|1",
+            "NAME|NAME|2|VARCHAR|20|Y|NAME|0|A|N|N|-|22|5",
+            "PRICE|PRICE|3|DECIMAL|7|N|PRICE|-|P|N|N|-|4|27"
+        ]
+    );
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,

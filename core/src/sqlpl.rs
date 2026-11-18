@@ -2745,7 +2745,40 @@ fn find_system(name: &str) -> Option<Routine> {
 /// QSYS); for P1 '0' or '2' none. The current library is listed too
 /// (PUB400's job showed none: fidelity-gaps).
 fn system_procedure(name: &str, kind: &str) -> Option<Routine> {
-    if kind != "PROCEDURE" || name != "QIWS/QZDGDBLL" {
+    if kind != "PROCEDURE" {
+        return None;
+    }
+    if name == "QIWS/QZDGDSPF" {
+        // QIWS/QZDGDSPF, which ACS's Schemas calls before it reads a
+        // table's columns: FILELIB CHAR(20), MEMBER CHAR(10) in, no result
+        // sets (PUB400's SYSPARMS and SYSROUTINES, tools/golden/columns.txt
+        // c_qiws, schemas.txt s_all2). What it does is not documented;
+        // here it does nothing (fidelity-gaps).
+        return Some(Routine {
+            library: "QIWS".into(),
+            name: "QZDGDSPF".into(),
+            kind: "PROCEDURE".into(),
+            parms: vec![
+                Parm {
+                    mode: "IN".into(),
+                    name: "FILELIB".into(),
+                    ty: "CHAR(20)".into(),
+                    default: None,
+                },
+                Parm {
+                    mode: "IN".into(),
+                    name: "MEMBER".into(),
+                    ty: "CHAR(10)".into(),
+                    default: None,
+                },
+            ],
+            returns: None,
+            result_sets: 0,
+            body: "BEGIN END".into(),
+            external: None,
+        });
+    }
+    if name != "QIWS/QZDGDBLL" {
         return None;
     }
     let parm = |mode: &str, name: &str, ty: &str| Parm {
@@ -3604,6 +3637,15 @@ mod tests {
                 ("OUT", "P4", "SMALLINT")
             ]
         );
+        super::parse_body(&r.body).unwrap();
+        // QZDGDSPF: FILELIB CHAR(20), MEMBER CHAR(10) in (c_qiws).
+        let r = super::find_system("QIWS.QZDGDSPF").expect("defined");
+        let p: Vec<(&str, &str)> = r
+            .parms
+            .iter()
+            .map(|p| (p.mode.as_str(), p.ty.as_str()))
+            .collect();
+        assert_eq!(p, [("IN", "CHAR(20)"), ("IN", "CHAR(10)")]);
         super::parse_body(&r.body).unwrap();
     }
 
