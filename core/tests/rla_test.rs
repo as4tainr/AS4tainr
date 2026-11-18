@@ -13882,6 +13882,8 @@ dsply (%char(j.ncur) + ' ' + %char(j.nusr) + ' ' + %trim(first));
 qcmdexc('RMVLIBLE LIB(QGPL)': 18);
 qusrjobi(j: %size(j): 'JOBI0700': '*': '': err);
 dsply (%char(j.ncur) + ' ' + %char(j.nusr));
+qusrjobi(j: %size(j): 'JOBI0700': 'QZDASOINITQUSER     000001': '': err);
+dsply %subst(j: 9: 26);
 *inlr = *on;
 "#
     );
@@ -13910,7 +13912,16 @@ dsply (%char(j.ncur) + ' ' + %char(j.nusr));
     assert_eq!(r.messages[0], format!("1 1 {lib}"));
     // A CL command run by the program (QCMDEXC) changes the job's library
     // list too (CL reference, RMVLIBLE): QGPL is no longer in it.
-    assert_eq!(r.messages.last().unwrap(), "1 0", "{:?}", r.messages);
+    assert_eq!(r.messages[r.messages.len() - 2], "1 0", "{:?}", r.messages);
+    // A host server job's by name, as IBM i Access Client Solutions asks
+    // for the database server job (QZDASOINIT QUSER 000001, the job its
+    // sign-on reply named): the job name, user and number at 8 (JOBI0700).
+    assert_eq!(
+        r.messages.last().unwrap(),
+        "QZDASOINITQUSER     000001",
+        "{:?}",
+        r.messages
+    );
 }
 
 /// CRTMSGQ, SNDMSG TOMSGQ and QGYOLMSG (Open List of Messages API, IBM

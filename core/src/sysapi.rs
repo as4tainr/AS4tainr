@@ -1039,6 +1039,17 @@ async fn file_description(client: &Client, caller: &Caller, args: &mut dyn ApiAr
     }
 }
 
+/// The jobs of as4tainr's host servers (hostcmd.rs, hostdb.rs): their
+/// names, user QUSER.
+const HOST_SERVER_JOBS: &[&str] = &[
+    "QZDASOINIT",
+    "QZRCSRVS",
+    "QZHQSSRV",
+    "QPWFSERVSO",
+    "QZSCSRVS",
+    "QNPSERVS",
+];
+
 /// QUSRJOBI (receiver, length, format, qualified job name, internal job
 /// identifier [, error code [, reset performance statistics]]) (Retrieve
 /// Job Information API), for this job ('*'). JOBI0100: job name, user,
@@ -1054,21 +1065,41 @@ fn job_information(caller: &Caller, args: &mut dyn ApiArgs) -> Result<()> {
     need(args, 5)?;
     let format = text(args, 2);
     let qjob = text(args, 3);
-    if !qjob.starts_with('*') {
+    // Another job: only a host server job of as4tainr's, by the name,
+    // user QUSER and number its sign-on reply gave (IBM i Access Client
+    // Solutions asks for the database server job's, QZDASOINIT QUSER
+    // 000001), described as this job is (fidelity-gaps).
+    let server_job = (!qjob.starts_with('*'))
+        .then(|| {
+            let q: Vec<char> = qjob.chars().collect();
+            let part = |a: usize, b: usize| -> String {
+                q.get(a..b.min(q.len()))
+                    .map(|c| c.iter().collect::<String>())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
+            (part(0, 10), part(10, 20), part(20, 26))
+        })
+        .filter(|(n, u, _)| u == "QUSER" && HOST_SERVER_JOBS.contains(&n.as_str()));
+    if !qjob.starts_with('*') && server_job.is_none() {
         bail!("CPF3C58: Job name {qjob} is not valid (as4tainr retrieves the current job, '*').");
     }
-    let (jname, juser, jnbr) = match &caller.job {
-        Some(j) => (j.name.clone(), j.user.clone(), format!("{:06}", j.number)),
-        // No job of as4tainr's (`as4tainr system`, `call`): blank, as
-        // RTVJOBA JOB and NBR give there; `as4tainr sql`'s process is an
-        // SQL server job (`runtime::process_job`), user QUSER.
-        None => match crate::runtime::process_job() {
-            Some(name) => (
-                name.to_string(),
-                "QUSER".to_string(),
-                format!("{:06}", std::process::id() % 1_000_000),
-            ),
-            None => (String::new(), caller.user.clone(), String::new()),
+    let (jname, juser, jnbr) = match (server_job, &caller.job) {
+        (Some(j), _) => j,
+        (None, j) => match j {
+            Some(j) => (j.name.clone(), j.user.clone(), format!("{:06}", j.number)),
+            // No job of as4tainr's (`as4tainr system`, `call`): blank, as
+            // RTVJOBA JOB and NBR give there; `as4tainr sql`'s process is an
+            // SQL server job (`runtime::process_job`), user QUSER.
+            None => match crate::runtime::process_job() {
+                Some(name) => (
+                    name.to_string(),
+                    "QUSER".to_string(),
+                    format!("{:06}", std::process::id() % 1_000_000),
+                ),
+                None => (String::new(), caller.user.clone(), String::new()),
+            },
         },
     };
     let mut o = vec![0u8; 8];

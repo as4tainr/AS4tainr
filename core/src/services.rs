@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 65";
+const VERSION: &str = "as4tainr services 66";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -320,11 +320,57 @@ SELECT CAST('SYSTEM_TIME' AS varchar(128)) COLLATE "C" AS period_name,
 -- digits and _) and not a reserved word, else between quotes with each
 -- quote doubled (CUSTMAST, A$#@, A_1, QGPL as they are; custmast, Cust
 -- Mast, A"B -> "A""B", 1ABC, _X, A.B, SELECT, ORDER quoted: t_delim).
--- The reserved words: those PUB400 delimited (t_delim, t_acs).
+-- The reserved words: those PUB400 delimited of 578 candidates
+-- (PostgreSQL's keywords and Db2 words: t_rsv1-4, 360 words).
 CREATE OR REPLACE FUNCTION qsys2.delimit_name(inname varchar) RETURNS varchar
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
   SELECT CASE WHEN n ~ '^[A-Z$#@][A-Z0-9_$#@]*$'
-               AND n NOT IN ('ORDER', 'SELECT', 'SOURCE', 'USER')
+               AND n <> ALL (ARRAY[
+                 'ABSENT', 'ACTION', 'ADD', 'ALIAS', 'ALL', 'ALLOCATE', 'ALTER', 'AND', 'ANY', 'ARRAY',
+                 'AS', 'ASC', 'ASENSITIVE', 'ASSOCIATE', 'ATOMIC', 'ATTACH', 'AUTHORIZATION', 'BEFORE',
+                 'BEGIN', 'BETWEEN', 'BINARY', 'BIT', 'BOOLEAN', 'BY', 'CACHE', 'CALL', 'CALLED', 'CASE',
+                 'CAST', 'CCSID', 'CHAR', 'CHARACTER', 'CHECK', 'CLOSE', 'CLUSTER', 'COLUMN', 'COMMENT',
+                 'COMMIT', 'CONCAT', 'CONNECT', 'CONNECTION', 'CONSTRAINT', 'CONTAINS', 'CONTENT',
+                 'CONTINUE', 'COPY', 'COUNT', 'CREATE', 'CROSS', 'CUBE', 'CURRENT', 'CURRENT_DATE',
+                 'CURRENT_SCHEMA', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'CURRENT_USER', 'CURSOR', 'CYCLE',
+                 'DATA', 'DATABASE', 'DAY', 'DAYS', 'DBINFO', 'DEALLOCATE', 'DECLARE', 'DEFAULT',
+                 'DEFAULTS', 'DELETE', 'DESC', 'DESCRIBE', 'DESCRIPTOR', 'DETACH', 'DIAGNOSTICS',
+                 'DISABLE', 'DISALLOW', 'DISCONNECT', 'DISTINCT', 'DO', 'DOCUMENT', 'DOUBLE', 'DROP',
+                 'DYNAMIC', 'EACH', 'ELSE', 'ENABLE', 'ENCODING', 'ENCRYPTION', 'END', 'ENDING', 'ESCAPE',
+                 'EXCEPT', 'EXCEPTION', 'EXCLUDING', 'EXCLUSIVE', 'EXECUTE', 'EXISTS', 'EXIT', 'EXTERNAL',
+                 'EXTRACT', 'FALSE', 'FENCED', 'FETCH', 'FOR', 'FOREIGN', 'FORMAT', 'FREE', 'FROM', 'FULL',
+                 'FUNCTION', 'GENERATED', 'GET', 'GLOBAL', 'GRANT', 'GRAPHIC', 'GROUP', 'HANDLER',
+                 'HASHED_VALUE', 'HAVING', 'HOLD', 'HOUR', 'HOURS', 'IDENTITY', 'IF', 'IMMEDIATE', 'IN',
+                 'INCLUDE', 'INCLUDING', 'INCLUSIVE', 'INCREMENT', 'INDEX', 'INF', 'INFINITY', 'INHERIT',
+                 'INLINE', 'INNER', 'INOUT', 'INSENSITIVE', 'INSERT', 'INTEGRITY', 'INTERSECT', 'INTO',
+                 'IS', 'ISNULL', 'ISOLATION', 'ITERATE', 'JOIN', 'JSON', 'JSON_ARRAY', 'JSON_ARRAYAGG',
+                 'JSON_OBJECT', 'JSON_OBJECTAGG', 'KEEP', 'KEY', 'KEYS', 'LABEL', 'LANGUAGE', 'LATERAL',
+                 'LEAVE', 'LEFT', 'LIKE', 'LIMIT', 'LINKTYPE', 'LOCAL', 'LOCALDATE', 'LOCALTIME',
+                 'LOCALTIMESTAMP', 'LOCATION', 'LOCATOR', 'LOCK', 'LOCKSIZE', 'LOGGED', 'LOOP',
+                 'MAINTAINED', 'MATCHED', 'MATERIALIZED', 'MAXVALUE', 'MERGE', 'MICROSECOND',
+                 'MICROSECONDS', 'MINUTE', 'MINUTES', 'MINVALUE', 'MODE', 'MODIFIES', 'MONTH', 'MONTHS',
+                 'NAN', 'NATIONAL', 'NCHAR', 'NEW', 'NEXTVAL', 'NO', 'NOCACHE', 'NOCYCLE', 'NODENAME',
+                 'NODENUMBER', 'NOMAXVALUE', 'NOMINVALUE', 'NONE', 'NOORDER', 'NORMALIZED', 'NOT',
+                 'NOTNULL', 'NULL', 'NULLS', 'OBID', 'OBJECT', 'OF', 'OFF', 'OFFSET', 'OLD', 'ON', 'ONLY',
+                 'OPTIMIZE', 'OPTION', 'OR', 'ORDER', 'ORDINALITY', 'OUT', 'OUTER', 'OVER', 'OVERLAY',
+                 'OVERRIDING', 'PACKAGE', 'PADDED', 'PAGESIZE', 'PARAMETER', 'PART', 'PARTITION',
+                 'PARTITIONED', 'PARTITIONING', 'PASSING', 'PASSWORD', 'PATH', 'PERIOD', 'PIECESIZE',
+                 'PLAN', 'POSITION', 'PREPARE', 'PREVVAL', 'PRIMARY', 'PRIOR', 'PRIVILEGES', 'PROCEDURE',
+                 'PROGRAM', 'RANGE', 'RCDFMT', 'READ', 'READS', 'RECOVERY', 'REFERENCES', 'REFERENCING',
+                 'REFRESH', 'RELEASE', 'RENAME', 'REPEAT', 'RESET', 'RESIGNAL', 'RESTART',
+                 'RESULT_SET_LOCATOR', 'RETURN', 'RETURNING', 'RETURNS', 'REVOKE', 'RID', 'RIGHT',
+                 'ROLLBACK', 'ROLLUP', 'ROUTINE', 'ROW', 'ROWNUMBER', 'ROWS', 'RRN', 'RUN', 'SAVEPOINT',
+                 'SBCS', 'SCALAR', 'SCHEMA', 'SCRATCHPAD', 'SCROLL', 'SEARCH', 'SECOND', 'SECONDS',
+                 'SECQTY', 'SELECT', 'SEQUENCE', 'SESSION', 'SESSION_USER', 'SET', 'SIGNAL', 'SIMPLE',
+                 'SKIP', 'SNAN', 'SOME', 'SOURCE', 'SPECIFIC', 'SQL', 'SQLID', 'STACKED', 'START',
+                 'STATEMENT', 'STOGROUP', 'SUBSTRING', 'SUMMARY', 'SYNONYM', 'SYSTEM_TIME', 'SYSTEM_USER',
+                 'TABLE', 'TABLESPACE', 'THEN', 'TIME', 'TIMESTAMP', 'TO', 'TRANSACTION', 'TRANSFER',
+                 'TRIGGER', 'TRIM', 'TRUE', 'TRUNCATE', 'TYPE', 'UNDO', 'UNION', 'UNIQUE', 'UNKNOWN',
+                 'UNTIL', 'UPDATE', 'URI', 'USAGE', 'USER', 'USING', 'VALUE', 'VALUES', 'VARIANT', 'VCAT',
+                 'VERSION', 'VIEW', 'VOLATILE', 'WAIT', 'WHEN', 'WHERE', 'WHILE', 'WITH', 'WITHIN',
+                 'WITHOUT', 'WRAPPED', 'WRAPPER', 'WRITE', 'XMLATTRIBUTES', 'XMLCONCAT', 'XMLELEMENT',
+                 'XMLFOREST', 'XMLNAMESPACES', 'XMLPARSE', 'XMLPI', 'XMLSERIALIZE', 'XMLTABLE', 'YEAR',
+                 'YEARS', 'YES', 'ZONE'])
               THEN n
               ELSE '"' || replace(n, '"', '""') || '"' END
     FROM (SELECT rtrim(inname, ' ') AS n) AS x
@@ -633,9 +679,29 @@ fn object_statistics() -> String {
 /// (a user's view over a catalog view) is dropped once they are gone, or
 /// kept and replaced as before.
 async fn drop_views(client: &Client) {
+    // Functions returning a view's rows (QSYS2.SYSFILES, QSQLIBL) keep it
+    // from being dropped: they are made again with the views.
+    if let Ok(rows) = client
+        .query(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p
+               JOIN pg_type t ON t.oid = p.prorettype
+               JOIN pg_class c ON c.oid = t.typrelid AND c.relkind = 'v'
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname IN ('qsys2', 'as4tainr_svc', 'qsys')",
+            &[],
+        )
+        .await
+    {
+        for r in rows {
+            let f: String = r.get(0);
+            let _ = client
+                .batch_execute(&format!("DROP FUNCTION IF EXISTS {f}"))
+                .await;
+        }
+    }
     let Ok(rows) = client
         .query(
-            "SELECT schemaname, viewname FROM pg_views WHERE schemaname IN ('qsys2', 'as4tainr_svc')",
+            "SELECT schemaname, viewname FROM pg_views WHERE schemaname IN ('qsys2', 'as4tainr_svc', 'qsys')",
             &[],
         )
         .await
