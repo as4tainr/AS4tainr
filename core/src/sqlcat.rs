@@ -184,6 +184,9 @@ SELECT CAST(v.library AS varchar(128)) COLLATE "C" AS variable_schema,
        CAST(upper(split_part(trim(v.data_type), '(', 1)) AS varchar(128)) COLLATE "C" AS data_type,
        CAST(v.dft AS varchar(2000)) COLLATE "C" AS "default",
        CAST(nullif(o.text, '') AS varchar(50)) COLLATE "C" AS variable_text,
+       -- The owner (PUB400's SYSVARIABLES has VARIABLE_OWNER, system name
+       -- OWNER: tools/golden/columns.txt c_cols).
+       CAST(o.owner AS varchar(128)) COLLATE "C" AS variable_owner,
        CAST(v.library AS char(10)) COLLATE "C" AS system_var_schema,
        CAST(v.name AS char(10)) COLLATE "C" AS system_var_name
   FROM as4tainr.sql_variables v

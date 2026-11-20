@@ -2506,6 +2506,30 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
             "PRICE|PRICE|3|DECIMAL|7|N|PRICE|-|P|N|N|-|4|27"
         ]
     );
+    // A table's check constraints as IBM i Access Client Solutions reads
+    // them (AS4TAINR_HOSTDB_TRACE 2026-11-20): SYSCST and SYSCHKCST by
+    // their system column names (CDBNAME, RELNAME, DBNAME, CHECK...:
+    // PUB400's SYSCOLUMNS, tools/golden/columns.txt c_cols).
+    let r = job
+        .run_sql_script(
+            &format!(
+                "CREATE TABLE {lib}.CK1 (N INTEGER NOT NULL, CONSTRAINT {lib}.NPOS CHECK (N >= 0));"
+            ),
+            "ck",
+            0,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(r.last().unwrap().contains("0 with errors"), "{r:?}");
+    assert_eq!(
+        rows(format!(
+            "SELECT CST.RELNAME, CST.CDBNAME, CST.TBNAME, CST.TDBNAME, CST.SYS_TNAME, CST.ENABLED, CST.CHECK_PENDING, COALESCE(CST.CONSTRAINT_TEXT, '-'), CASE WHEN CHKCST.CHECK IS NULL THEN 'no clause' ELSE 'clause' END, COALESCE(CHKCST.INSERT_ACTION, '-'), COALESCE(CHKCST.UPDATE_ACTION, '-') FROM QSYS2.SYSCST CST LEFT OUTER JOIN QSYS2.SYSCHKCST CHKCST ON CST.CDBNAME = CHKCST.DBNAME AND CST.RELNAME = CHKCST.RELNAME WHERE CST.TDBNAME = '{lib}' AND CST.TBNAME = 'CK1' AND CST.TYPE = 'CHECK' ORDER BY CST.CDBNAME, CST.RELNAME"
+        ))
+        .await,
+        [format!("NPOS|{lib}|CK1|{lib}|CK1|YES|NO|-|clause|-|-")]
+    );
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,

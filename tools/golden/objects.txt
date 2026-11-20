@@ -1,0 +1,13 @@
+# IBM i Access Client Solutions' Schemas: All Database Objects of a schema
+# (one query over QSYS/QADBXFIL, SYSCST, SYSROUTINE, SYSTYPES, SYSPACKAGE,
+# SYSTRIGGERS, SYSSEQUENCES, SYSVARIABLES, OBJECT_STATISTICS, SYSCONTROLS,
+# XSROBJECTS: AS4TAINR_HOSTDB_TRACE 2026-11-20, objects/acsall.sql with
+# the schema AS4TRAINR1). The columns of SYSPACKAGE and XSROBJECTS, the
+# QSYS2 views' system names, QADBXFIL's DBXREL and alias fields, and the
+# query on PUB400 (GldQuery.java runs a query from a file).
+o_cols|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT TABLE_NAME, ORDINAL_POSITION, COLUMN_NAME, SYSTEM_COLUMN_NAME, DATA_TYPE, LENGTH, NUMERIC_SCALE, IS_NULLABLE FROM QSYS2.SYSCOLUMNS WHERE TABLE_SCHEMA = 'QSYS2' AND TABLE_NAME IN ('SYSPACKAGE', 'XSROBJECTS') ORDER BY TABLE_NAME, ORDINAL_POSITION\""
+o_views|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT TABLE_NAME, SYSTEM_TABLE_NAME, TABLE_TYPE FROM QSYS2.SYSTABLES WHERE TABLE_SCHEMA = 'QSYS2' AND TABLE_NAME <> SYSTEM_TABLE_NAME ORDER BY TABLE_NAME\""
+o_xfil|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DBXLIB, DBXFIL, DBXLFI, DBXATR, DBXTYP, DBXREL, DBXSQL, DBXLNK, DBXALB, DBXAFL, DBXAMB, DBXADB FROM QSYS.QADBXFIL WHERE DBXLIB IN ('AS4TRAINR1', 'QGPL') ORDER BY DBXREL, DBXATR, DBXLIB FETCH FIRST 60 ROWS ONLY\""
+o_rel|!/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DBXATR, DBXTYP, DBXREL, DBXSQL, COUNT(*) FROM QSYS.QADBXFIL WHERE DBXLIB IN ('AS4TRAINR1', 'QGPL', 'QSYS2') GROUP BY DBXATR, DBXTYP, DBXREL, DBXSQL ORDER BY 1, 2, 3, 4\""
+o_javac|!cd /home/AS4TRAINR/gld && setccsid 819 GldQuery.java acsall.sql && /QOpenSys/usr/bin/qsh -c "cd /home/AS4TRAINR/gld && javac -encoding ISO8859-1 GldQuery.java" ; ls -l /home/AS4TRAINR/gld/GldQuery.class
+o_acs|!cd /home/AS4TRAINR/gld && /QOpenSys/usr/bin/qsh -c "java -cp /home/AS4TRAINR/gld:/QIBM/ProdData/OS400/jt400/lib/jt400Native.jar GldQuery acsall.sql"

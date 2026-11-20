@@ -45,3 +45,4 @@ rdbdir
 schemas
 tables
 columns
+objects
