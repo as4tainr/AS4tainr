@@ -1,0 +1,4 @@
+# Captures: IN an enumeration, %CONCAT (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/in-concat.txt -f tools/golden/in-concat
+n182_crt|!system "CRTSQLRPGI OBJ(@LIB@/GN182IC) SRCSTMF('@HOME@/gld/gn182ic.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n182_inconcat|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN182IC)"; cat gn1.out; rm -f gn1.out
