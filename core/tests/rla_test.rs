@@ -26045,6 +26045,47 @@ return;
     assert_eq!(value.trim(), "1");
 }
 
+/// COMMIT and ROLLBACK in a program without commitment control
+/// (COMMIT(*NONE)) are SQLCODE -7007, SQLSTATE 51009. Expected values:
+/// PUB400, IBM i 7.5, 2026-12-17 (tools/golden/sql-commit-none.txt
+/// ncm_run: "COMMIT -7007 51009 0 ROLLBACK -7007 51009 0", the program's
+/// first statements; it was made with CRTSQLRPGI COMMIT(*NONE), here SET
+/// OPTION COMMIT = *NONE, and it wrote the line to a file, here DSPLY).
+/// COMMIT after other statements gives the same (2026-11-18,
+/// tools/golden/sql-static.txt n69_sql: "COMMIT -7007 51009 0").
+#[tokio::test]
+async fn commit_without_commitment_control_is_sqlcode_7007() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+exec sql set option commit = *none;
+dcl-s line varchar(80);
+exec sql commit;
+line = 'COMMIT ' + %char(sqlcode) + ' ' + sqlstate + ' ' + %char(sqlerrd(3));
+exec sql rollback;
+line += ' ROLLBACK ' + %char(sqlcode) + ' ' + sqlstate + ' ' + %char(sqlerrd(3));
+dsply (line);
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "CMTNONE7".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["COMMIT -7007 51009 0 ROLLBACK -7007 51009 0"]);
+}
+
 /// QSYS2.STACK_INFO('*') from embedded SQL in an RPG program a CL program
 /// calls (PUB400 2026-10-31, tools/golden/verify32.txt y32_rows): the
 /// newest entry first, numbered from the oldest; the RPG program's main
