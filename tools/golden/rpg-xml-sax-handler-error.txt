@@ -1,0 +1,4 @@
+# Captures: XML-SAX %HANDLER whose handler returns non-zero, with E (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-xml-sax-handler-error.txt -f tools/golden/rpg-xml-sax-handler-error
+n181_crt|!system "CRTSQLRPGI OBJ(@LIB@/GN181SX) SRCSTMF('@HOME@/gld/gn181sx.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n181_sax|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN181SX)"; cat gn1.out; rm -f gn1.out
