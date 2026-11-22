@@ -8809,6 +8809,40 @@ async fn a_time_plus_a_date_does_not_compile() {
     assert!(r.error.is_none(), "{:?}", r.error);
 }
 
+/// A FOR limit with decimal places (a quotient): RNF7569, severity 20
+/// (n217_forlimit, t9b_crt_fl2, t9b_crt_fl3, t9b_crt_fl4).
+#[tokio::test]
+async fn a_for_limit_that_is_not_whole_does_not_compile() {
+    let _ = require_db!();
+    // `to c / 2` with C int(10), `to 8 / 2` and `to x` with X packed(5:2):
+    // RNF7569 20 and RNS9308 (tools/golden/rpg-compile-refusals.txt
+    // t9b_crt_fl2, t9b_crt_fl3 and t9b_crt_fl4, PUB400, IBM i 7.5,
+    // 2026-12-19; these sources, compiled with CRTSQLRPGI as there). A
+    // quotient has decimal places even when it divides exactly.
+    for (name, src) in [
+        (
+            "GN9FL2",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl2.rpgle"),
+        ),
+        (
+            "GN9FL3",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl3.rpgle"),
+        ),
+        (
+            "GN9FL4",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl4.rpgle"),
+        ),
+    ] {
+        refused_source(name, "SQLRPGLE", src, &["*RNF7569 20"]).await;
+    }
+    refused_by_the_compiler(
+        "FORLIM",
+        "dcl-s i int(10);\ndcl-s c int(10);\n\nfor i = 0 to 10 / 4;\n  c += 1;\nendfor;\n",
+        "*RNF7569 20",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":
