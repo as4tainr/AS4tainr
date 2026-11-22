@@ -8662,6 +8662,97 @@ async fn rpg_files_in_procedures() {
     assert_eq!(r.messages, ["Midwest Fasteners", "?", "1 2", "1 1"]);
 }
 
+/// Sources IBM i's compiler refuses that as4tainr compiled: CRTBNDRPG
+/// fails with the message, severity and RNS9308 (PUB400 2026-11-22, IBM i
+/// 7.5, tools/golden/rpg-compile-refusals.txt, these sources).
+async fn refused_by_the_compiler(name: &str, body: &str, msg: &str) {
+    let src = format!("**FREE\nctl-opt dftactgrp(*no);\n{body}*inlr = *on;\n");
+    refused_source(name, "RPGLE", &src, &[msg]).await;
+}
+
+/// A whole source the compiler refuses: CRTBNDRPG (CRTSQLRPGI with
+/// OUTPUT(*PRINT) for an SQLRPGLE source) fails with RNS9308, and the
+/// listing has every one of `msgs`. Each caller cites the capture of its
+/// source.
+async fn refused_source(name: &str, srctype: &str, src: &str, msgs: &[&str]) {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = db_url().unwrap();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: name.into(),
+            srctype: srctype.into(),
+            source: src.into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let command = if srctype == "SQLRPGLE" {
+        format!(
+            "CRTSQLRPGI OBJ({lib}/{name}) SRCFILE({lib}/QSRC) COMMIT(*NONE) OBJTYPE(*PGM) OUTPUT(*PRINT)"
+        )
+    } else {
+        format!("CRTBNDRPG PGM({lib}/{name}) SRCFILE({lib}/QSRC)")
+    };
+    let e = job
+        .run(&command)
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(e.contains("RNS9308"), "{name}: {e}");
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    for msg in msgs {
+        assert!(listing.contains(msg), "{name}: {msg}: {listing}");
+    }
+}
+
+/// %OCCUR set to a literal past the data structure's OCCURS: RNF7571,
+/// severity 30 (n217_occur); set to 0, the same (t9b_crt_oc0).
+#[tokio::test]
+async fn occur_set_past_the_occurrences_does_not_compile() {
+    let _ = require_db!();
+    // `%occur(rec) = 0` for OCCURS(3): RNF7571 30 and RNS9308
+    // (tools/golden/rpg-compile-refusals.txt t9b_crt_oc0, PUB400, IBM i 7.5,
+    // 2026-12-19; this source, compiled with CRTBNDRPG as there).
+    refused_source(
+        "GN9OC0",
+        "RPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9oc0.rpgle"),
+        &["*RNF7571 30"],
+    )
+    .await;
+    refused_by_the_compiler(
+        "OCCUR4",
+        "dcl-ds rec occurs(3);\n  f char(2);\nend-ds;\n\n%occur(rec) = 4;\n",
+        "*RNF7571 30",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":

@@ -1,0 +1,4 @@
+# Captures: sources IBM i's compiler refuses, and programs beside them that compile and run (three batches: n217_* 2026-11-22, t9_* 2026-12-19, t9b_* 2026-12-19).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-compile-refusals.txt -f tools/golden/rpg-compile-refusals
+n217_occur|!system "CRTBNDRPG PGM(@LIB@/GN217OC) SRCSTMF('@HOME@/gld/gn217oc.rpgle')"
+t9b_crt_oc0|!system -q "DLTPGM PGM(@LIB@/GN9OC0)"; system "CRTBNDRPG PGM(@LIB@/GN9OC0) SRCSTMF('@HOME@/gld/gn9oc0.rpgle')"
