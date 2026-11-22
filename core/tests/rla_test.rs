@@ -2530,6 +2530,30 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
         .await,
         [format!("NPOS|{lib}|CK1|{lib}|CK1|YES|NO|-|clause|-|-")]
     );
+    // IBM i Access Client Solutions' All Database Objects of a schema (its
+    // query, AS4TAINR_HOSTDB_TRACE 2026-11-20, tools/golden/objects/
+    // acsall.sql): tables, views and source files from QSYS/QADBXFIL
+    // (DBXREL Y), check constraints, functions... as PUB400 lists its own
+    // (tools/golden/objects.txt o_acs: name, system name, type, owner).
+    let acs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tools/golden/objects/acsall.sql"
+    ))
+    .unwrap()
+    .replace("'AS4TRAINR1'", &format!("'{lib}'"));
+    let all = rows(acs).await;
+    for want in [
+        "CHEAP|CHEAP|View|QSECOFR".to_string(),
+        "CUSTMAST|CUSTMAST|Table|QSECOFR".into(),
+        "ITEMS|ITEMS|Table|QSECOFR".into(),
+        "NPOS||Check Constraint|".into(),
+        "OWES|OWES|Function|".into(),
+    ] {
+        assert!(
+            all.iter().any(|r| r.starts_with(&want)),
+            "{want} in {all:?}"
+        );
+    }
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,

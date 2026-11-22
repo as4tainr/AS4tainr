@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 68";
+const VERSION: &str = "as4tainr services 71";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -227,9 +227,38 @@ SELECT CAST(t.system_table_name AS char(10)) COLLATE "C" AS dbxfil,
        CAST(coalesce(t.column_count, 0) AS numeric(5, 0)) AS dbxnfl,
        CAST(coalesce(t.row_length, 0) AS numeric(11, 0)) AS dbxrdl,
        CAST(t.table_name AS varchar(128)) COLLATE "C" AS dbxlfi,
-       CAST(t.table_schema AS varchar(128)) COLLATE "C" AS dbxlb2
+       CAST(t.table_schema AS varchar(128)) COLLATE "C" AS dbxlb2,
+       -- DBXREL N for a program-described file (CRTPF RCDLEN), else Y
+       -- (PUB400: Y for SQL tables, views, source and externally described
+       -- files, N for some physical and logical files, tools/golden/
+       -- objects.txt o_rel, o_xfil; which ones is inferred: fidelity-gaps).
+       CAST(CASE WHEN f.described = false THEN 'N' ELSE 'Y' END AS char(1)) COLLATE "C" AS dbxrel,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS dbxalb,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS dbxafl,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS dbxamb
   FROM qsys2.systables t
- WHERE t.system_table_name IS NOT NULL;
+  LEFT JOIN as4tainr.files f ON f.library = t.system_table_schema AND f.name = t.system_table_name
+ WHERE t.system_table_name IS NOT NULL
+UNION ALL
+-- Aliases (CREATE ALIAS): DBXATR AL, the table (DBXALB library, DBXAFL
+-- file) and member (*FIRST when none was named), as PUB400's aliases
+-- show them (o_xfil).
+SELECT CAST(left(a.name, 10) AS char(10)) COLLATE "C" AS dbxfil,
+       CAST(a.library AS char(10)) COLLATE "C" AS dbxlib,
+       CAST(o.owner AS char(10)) COLLATE "C" AS dbxown,
+       CAST(coalesce(o.text, '') AS char(50)) COLLATE "C" AS dbxtxt,
+       CAST('AL' AS char(2)) COLLATE "C" AS dbxatr,
+       CAST('D' AS char(1)) COLLATE "C" AS dbxtyp,
+       CAST(0 AS numeric(5, 0)) AS dbxnfl,
+       CAST(0 AS numeric(11, 0)) AS dbxrdl,
+       CAST(a.name AS varchar(128)) COLLATE "C" AS dbxlfi,
+       CAST(a.library AS varchar(128)) COLLATE "C" AS dbxlb2,
+       CAST('Y' AS char(1)) COLLATE "C" AS dbxrel,
+       CAST(a.target_library AS varchar(128)) COLLATE "C" AS dbxalb,
+       CAST(a.target_file AS varchar(128)) COLLATE "C" AS dbxafl,
+       CAST(coalesce(a.member, '*FIRST') AS varchar(10)) COLLATE "C" AS dbxamb
+  FROM as4tainr.sql_aliases a
+  LEFT JOIN as4tainr.objects o ON o.library = a.library AND o.name = a.name AND o.objtype = '*FILE';
 
 -- QSYS/QADBXRMTNM: the relational database directory (IBM i 7.5's
 -- file, record format QDBXRDBD, 17 fields: DSPFFD on PUB400, 2026-11-16,
@@ -656,6 +685,61 @@ SELECT
        CAST(NULL AS text) COLLATE "C" AS ruletext
  WHERE false;
 
+
+-- SYSPACKAGE: SQL packages (columns and types: PUB400's SYSCOLUMNS,
+-- tools/golden/objects.txt o_cols); as4tainr has none.
+CREATE OR REPLACE VIEW qsys2.syspackage AS
+SELECT
+       CAST(NULL AS varchar(128)) COLLATE "C" AS package_catalog,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS package_schema,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS package_name,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS package_owner,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS package_creator,
+       CAST(NULL AS char(26)) COLLATE "C" AS creation_timestamp,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS default_schema,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS program_name,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS program_schema,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS program_catalog,
+       CAST(NULL AS char(2)) COLLATE "C" AS isolation,
+       CAST(NULL AS char(1)) COLLATE "C" AS quote,
+       CAST(NULL AS char(1)) COLLATE "C" AS comma,
+       CAST(NULL AS varchar(50)) COLLATE "C" AS package_text,
+       CAST(NULL AS varchar(2000)) COLLATE "C" AS long_comment,
+       CAST(NULL AS char(8)) COLLATE "C" AS consistency_token,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_package_name,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_package_schema,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_default_schema,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_program_name,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_program_schema,
+       CAST(NULL AS smallint) AS iasp_number,
+       CAST(NULL AS char(1)) COLLATE "C" AS rounding_mode,
+       CAST(NULL AS char(1)) COLLATE "C" AS concurrentaccessresolution
+ WHERE false;
+
+-- XSROBJECTS: XML schemas (columns and types: PUB400's SYSCOLUMNS,
+-- o_cols); as4tainr has none.
+CREATE OR REPLACE VIEW qsys2.xsrobjects AS
+SELECT
+       CAST(NULL AS bigint) AS xsrobjectid,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS xsrobjectschema,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS xsrobjectname,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_xsr_schema,
+       CAST(NULL AS char(10)) COLLATE "C" AS system_xsr_name,
+       CAST(NULL AS varchar(1000)) COLLATE "C" AS targetnamespace,
+       CAST(NULL AS varchar(1000)) COLLATE "C" AS schemalocation,
+       CAST(NULL AS varchar(50)) COLLATE "C" AS xsr_object_text,
+       CAST(NULL AS bytea) AS grammar,
+       CAST(NULL AS bytea) AS properties,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS xsr_schema_definer,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS xsr_schema_owner,
+       CAST(NULL AS timestamp) AS xsr_schema_created,
+       CAST(NULL AS char(1)) COLLATE "C" AS status,
+       CAST(NULL AS char(1)) COLLATE "C" AS decomposition,
+       CAST(NULL AS varchar(128)) COLLATE "C" AS version,
+       CAST(NULL AS smallint) AS iasp_number,
+       CAST(NULL AS varchar(2000)) COLLATE "C" AS long_comment
+ WHERE false;
+
 "#;
 
 /// QSYS2.OBJECT_STATISTICS's result columns, in IBM's order: (name, type,
@@ -923,7 +1007,7 @@ pub async fn init(client: &Client) -> Result<()> {
              GRANT USAGE ON SCHEMA systools TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION systools.spooled_file_data(varchar, varchar, integer) TO {SQL_ROLE};
              GRANT USAGE ON SCHEMA qsys TO {SQL_ROLE};
-             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods, qsys2.syscolumns2, qsys2.sysfields, qsys2.systypes, qsys2.syscontrols TO {SQL_ROLE};
+             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods, qsys2.syscolumns2, qsys2.sysfields, qsys2.systypes, qsys2.syscontrols, qsys2.syspackage, qsys2.xsrobjects TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION qsys2.delimit_name(varchar) TO {SQL_ROLE};
              GRANT SELECT ON qsys2.sysschemas, qsys2.systables, qsys2.syscolumns,
                    qsys2.sysindexes, qsys2.syskeys, qsys2.sysviews TO {SQL_ROLE};
@@ -951,6 +1035,8 @@ pub async fn init(client: &Client) -> Result<()> {
 /// columns.txt, c_cols, 2026-11-18). A view as4tainr does not have is
 /// left out.
 const SYSTEM_COLUMN_NAMES: &[(&str, &str)] = &[
+    ("SYSPACKAGE", "PACKAGE_CATALOG/LOCATION PACKAGE_SCHEMA/COLLID PACKAGE_NAME/NAME PACKAGE_OWNER/OWNER PACKAGE_CREATOR/CREATOR CREATION_TIMESTAMP/TIMESTAMP DEFAULT_SCHEMA/QUALIFIER PROGRAM_NAME/PROGNAME PROGRAM_SCHEMA/LIBRARY PROGRAM_CATALOG/RDB PACKAGE_TEXT/LABEL LONG_COMMENT/REMARKS CONSISTENCY_TOKEN/CONTOKEN SYSTEM_PACKAGE_NAME/SYS_NAME SYSTEM_PACKAGE_SCHEMA/SYS_DNAME SYSTEM_DEFAULT_SCHEMA/SYS_DDNAME SYSTEM_PROGRAM_NAME/SYS_PNAME SYSTEM_PROGRAM_SCHEMA/SYS_PDNAME IASP_NUMBER/IASPNUMBER ROUNDING_MODE/DECFLTRND CONCURRENTACCESSRESOLUTION/CONCURRENT"),
+    ("XSROBJECTS", "XSROBJECTID/OBJECTID XSROBJECTSCHEMA/XSRSCHEMA XSROBJECTNAME/XSRNAME SYSTEM_XSR_SCHEMA/SYSXSCHEMA SYSTEM_XSR_NAME/SYSXNAME TARGETNAMESPACE/TGTNAMESPC SCHEMALOCATION/SCHEMALOC XSR_OBJECT_TEXT/LABEL XSR_SCHEMA_DEFINER/DEFINER XSR_SCHEMA_OWNER/OWNER XSR_SCHEMA_CREATED/CREATEDTS DECOMPOSITION/DECOMP IASP_NUMBER/IASPNUMBER LONG_COMMENT/REMARKS"),
     ("SYSCHKCST", "CONSTRAINT_SCHEMA/DBNAME CONSTRAINT_NAME/RELNAME CHECK_CLAUSE/CHECK ROUNDING_MODE/DECFLTRND SYSTEM_CONSTRAINT_SCHEMA/SYS_CDNAME INSERT_ACTION/INS_ACTION UPDATE_ACTION/UPD_ACTION"),
     ("SYSCOLAUTH", "TABLE_SCHEMA/DBNAME TABLE_NAME/TBNAME COLUMN_NAME/NAME PRIVILEGE_TYPE/PRIVTYPE IS_GRANTABLE/GRANTABLE AUTHORIZATION_LIST/AUTL SYSTEM_TABLE_SCHEMA/SYS_DNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_COLUMN_NAME/SYS_CNAME"),
     ("SYSCONTROLS", "RCAC_SCHEMA/SCHEMA RCAC_NAME/NAME RCAC_OWNER/CREATOR TABLE_SCHEMA/TBSCHEMA TABLE_NAME/TBNAME TBCORRELATION/TBCORRNAME COLUMN_NAME/COLNAME SYSTEM_COLUMN_NAME/SYS_CNAME SYSTEM_TABLE_NAME/SYS_TNAME SYSTEM_TABLE_SCHEMA/SYS_DNAME CONTROL_TYPE/CONTROLTYP CREATE_TIME/CREATEDTS LAST_ALTERED/ALTERDTS IASP_NUMBER/IASPNUMBER LONG_COMMENT/REMARKS"),
@@ -1037,18 +1123,123 @@ async fn system_column_names(client: &Client) -> Result<()> {
             .await
             .with_context(|| format!("system column names of QSYS2.{view}"))?;
     }
-    // SYSROUTINE: SYSROUTINES by its system name (the name IBM i Access
-    // Client Solutions' Schemas queries it by, AS4TAINR_HOSTDB_TRACE
-    // 2026-11-20), with its system column names.
-    client
-        .batch_execute(&format!(
-            "CREATE OR REPLACE VIEW qsys2.sysroutine AS SELECT * FROM qsys2.sysroutines;
-             GRANT SELECT ON qsys2.sysroutine TO {SQL_ROLE};"
-        ))
-        .await
-        .context("QSYS2.SYSROUTINE")?;
+    // Each view by its system name too (SYSROUTINE for SYSROUTINES, the
+    // name IBM i Access Client Solutions' Schemas queries it by,
+    // AS4TAINR_HOSTDB_TRACE 2026-11-20), with its system column names.
+    for p in VIEW_SYSTEM_NAMES.split_whitespace() {
+        let Some((long, sys)) = p.split_once('/') else {
+            continue;
+        };
+        let (long, sys) = (long.to_ascii_lowercase(), sys.to_ascii_lowercase());
+        let row = client
+            .query_one(
+                "SELECT (SELECT relkind::text FROM pg_class WHERE oid = to_regclass('qsys2.' || $1)),
+                        to_regclass('qsys2.' || $2) IS NOT NULL",
+                &[&long, &sys],
+            )
+            .await?;
+        let kind: Option<String> = row.get(0);
+        let taken: bool = row.get(1);
+        if kind.as_deref() != Some("v") || taken {
+            continue;
+        }
+        client
+            .batch_execute(&format!(
+                "CREATE VIEW qsys2.{s} AS SELECT * FROM qsys2.{l};
+                 GRANT SELECT ON qsys2.{s} TO {SQL_ROLE};",
+                s = crate::catalog::ident(&sys),
+                l = crate::catalog::ident(&long),
+            ))
+            .await
+            .with_context(|| format!("QSYS2.{sys}"))?;
+    }
     Ok(())
 }
+
+/// The QSYS2 views' system names where they differ from the SQL names:
+/// "SQL/SYSTEM ...", from QSYS2.SYSTABLES on PUB400
+/// (tools/golden/objects.txt, o_views, 2026-11-20). A view as4tainr does
+/// not have is left out.
+const VIEW_SYSTEM_NAMES: &str = "
+    AJ_DMART_INFO/AJ_DMARTS ASP_JOB_INFO/ASPJ_INFO ASP_VARY_INFO/VARY_INFO
+    AUDIT_JOURNAL_DATA_MART_INFO/AJ_DMART AUTHORITY_COLLECTION/AUTH_COL
+    AUTHORITY_COLLECTION_DLO/AUTH_COLDL AUTHORITY_COLLECTION_FSOBJ/AUTH_COLFS
+    AUTHORITY_COLLECTION_IFS/AUTH_CIFS AUTHORITY_COLLECTION_LIBRARIES/AUTH_COLLI
+    AUTHORITY_COLLECTION_OBJECT/AUTH_COLOB AUTHORIZATION_LIST_INFO/AUTHL_INFO
+    AUTHORIZATION_LIST_USER_INFO/AUTL_USERS AUTHORIZATIONS/AUTHIDS
+    AUTOSTART_JOB_INFO/AUTOJ_INFO BINDING_DIRECTORY_INFO/BNDDIR_INF
+    BOUND_MODULE_INFO/MODULE_INF BOUND_SRVPGM_INFO/SRVPGM_INF CATALOG_NAME/SYSCAT2
+    CERTIFICATE_USAGE_INFO/CERT_USAGE CHARACTER_SETS/SYSCHRSET1
+    CHARACTER_SETS_S/SYSCHRSET2 CHECK_CONSTRAINTS/CHECK_CSTS
+    COLLECTION_SERVICES_INFO/CS_INFO COLUMN_PRIVILEGES/COLPRIV COMMAND_INFO/CMD_INFO
+    COMMUNICATIONS_ENTRY_INFO/COMM_INFO CONDENSEDINDEXADVICE/CONDIDXA
+    CONFIRM_RECLONE_SECURITY_OBJECTS/CONF_SEC DATA_AREA_INFO/DTAARA_INF
+    DATA_QUEUE_INFO/DTAQ_INFO DATABASE_MONITOR_INFO/DBMON_INFO
+    DB_TRANSACTION_INFO/TRANS_INFO DBMON_QUERIES/QSQPDTBL
+    DRDA_AUTHENTICATION_ENTRY_INFO/DRDA_AUTHE ELECTRONIC_SERVICE_AGENT_INFO/ESA_INFO
+    ENVIRONMENT_VARIABLE_INFO/ENV_VARS EXIT_POINT_INFO/EXIT_POINT
+    EXIT_PROGRAM_INFO/EXIT_PGM FUNCTION_INFO/FCN_INFO FUNCTION_USAGE/FCN_USAGE
+    GEOGRAPHIC_MIRRORING_INFO/GEO_INFO GROUP_PROFILE_ENTRIES/GROUPLIST
+    GROUP_PTF_INFO/GRPPTFINFO HARDWARE_RESOURCE_INFO/HW_INFO HTTP_SERVER_INFO/HTTP_SRVR
+    IFS_MIGRATION_LIST/MIG_ITL INFORMATION_SCHEMA_CATALOG_NAME/SYSCAT1
+    JOB_DESCRIPTION_INFO/JOBD_INFO JOB_QUEUE_INFO/JOBQ_INFO JOURNAL_CODE_INFO/JRN_CODES
+    JOURNAL_INFO/JRNINFO JOURNAL_INHERIT_RULES/LIB_JRN JOURNAL_RECEIVER_INFO/JRNRCV_INF
+    JOURNALED_OBJECTS/JRN_OBJS LIBRARY_LIST_INFO/LIBLIST LIBRARY_MIGRATION_LIST/MIG_LTL
+    LICENSE_INFO/LIC_INFO LOCKING_POLICY_INFO/LOCK_POL MEDIA_LIBRARY_INFO/MEDIA_INFO
+    MEMORY_POOL_INFO/POOL_INFO MESSAGE_FILE_DATA/MSGF_DATA MESSAGE_QUEUE_INFO/MSGQ_INFO
+    MIGRATED_IFS/MIG_IFS MIGRATED_LIBRARY/MIG_LIB
+    MIGRATION_HOST_TABLE_ENTRY_INFO/MIG_HTEINF MIGRATION_INTERFACE_INFO/MIG_IFCINF
+    MIGRATION_MANAGER_INFO/MIG_MANAGE MIGRATION_ROUTE_INFO/MIG_RTEINF
+    MIRROR_CLUSTER_INFO/MIRROR_CLU MIRROR_FLIGHT_RECORDER_INFO/MLOG_INFO
+    MIRROR_HEALTH_MONITOR_INFO/MIRROR_HMI MIRROR_INFO/MIRROR_INF
+    MIRROR_OBJECTCONNECT_INFO/MIR_OBJC MIRROR_TAKEOVER_INFO/MIR_TO_INF
+    MIRROR_VERSION_LIST/MVL_INFO NETSTAT_INFO/NS_INFO NETSTAT_INTERFACE_INFO/NS_INTER
+    NETSTAT_JOB_INFO/NS_JOB NETSTAT_ROUTE_INFO/NS_ROUTE NETWORK_ATTRIBUTE_INFO/NET_ATTR
+    NRG_LINK_INFO/NRG_LINK OBJECT_LOCK_INFO/OBJ_LOCK OBJECT_OWNERSHIP/OBJ_OWN
+    OBJECT_PRIVILEGES/OBJ_PRIV OBJECT_TYPES/OBJTYPES OBJECTCONNECT_INFO/OBJC_INFO
+    OUTPUT_QUEUE_ENTRIES/OUTQ_INFO OUTPUT_QUEUE_ENTRIES_BASIC/OUTQ_INFOB
+    OUTPUT_QUEUE_INFO/OUTQ_DTL PARAMETERS_S/PARM_S PRESTART_JOB_INFO/PREJ_INFO
+    PROGRAM_EXPORT_IMPORT_INFO/EXPIMP_INF PROGRAM_INFO/PGM_INFO QPM_QAPMCONF/QAPMCONFVW
+    QUERY_SUPERVISOR/QRY_SUPER QUERY_SUPERVISOR_TABLE/QRY_SUPERT RDB_ENTRY_INFO/RDB_INFO
+    RDMA_CONNECTION_INFO/RDMA_CON RDMA_LINK_INFO/RDMA_LINK RECORD_LOCK_INFO/RCD_LOCK
+    REF_CONSTRAINTS/REF_CST2 REFERENTIAL_CONSTRAINTS/REF_CST1 REMOTE_JOURNAL_INFO/RMT_JRNS
+    REPLICATION_CRITERIA_INFO/RCL_INFO REPLY_LIST_INFO/REPLYLIST
+    ROUTINE_PRIVILEGES/RTNPRIV ROUTING_ENTRY_INFO/RTG_INFO SAVE_FILE_INFO/SAVF_INFO
+    SAVE_FILE_OBJECTS/SAVF_OBJ SCHEDULED_JOB_INFO/SCHED_JOB SECURITY_INFO/SEC_INFO
+    SEQUENCES_S/SEQ_S SERVER_SBS_CONFIGURATION/SERVER_CFG SERVER_SBS_ROUTING/SRVR_RTG
+    SERVER_SHARE_INFO/SHARE_INFO SERVICE_TOOLS_SERVER_INFO/STS_INFO
+    SERVICES_INFO/SERV_INFO SFP_TRANSCEIVER_INFO/SFP_INFO SMAPP_ACCESS_PATHS/SMAPP_AP
+    SOFTWARE_PRODUCT_INFO/SFW_PROD SQL_ERROR_LOG/SQL_ERROR SQL_FEATURES/SYSFEATURE
+    SQL_LANGUAGES/SYSLANGS SQL_LANGUAGES_S/SQL_LANG_S SQLQMPROFILES/SQLQMPROF
+    SQLQMPROFILESAUDIT/SQLQMAUDIT SQLSTATE_INFO/STATE_INFO ST_COORDINATE_SYSTEMS/ST_COORD
+    ST_GEOMETRY_COLUMNS/ST_GEOCOLS ST_SPATIAL_REFERENCE_SYSTEMS/ST_REFSYS
+    SUBSYSTEM_INFO/SBS_INFO SUBSYSTEM_POOL_INFO/SBS_POOL SYSCATALOGS/LOCATIONS
+    SYSCHARSETS/SYSCHARSET SYSCOLUMNSTAT/SYSCSTAT SYSCOLUMNS2/SYSCOLUMN2
+    SYSCOLUMNS2_SESSION/SYSCOL2SSN SYSCONTROLS/SYSCONTROL SYSCONTROLSDEP/SYSCTRLDEP
+    SYSDISKSTAT/SYSDISKS SYSHISTORYTABLES/SYSHIST SYSINDEXSTAT/SYSIXSTAT
+    SYSJARCONTENTS/SYSJARCONT SYSJAROBJECTS/SYSJAROBJ SYSLIMITS_BASIC/SYSLIMIT_B
+    SYSMEMBERSTAT/SYSMSTAT SYSPACKAGEAUTH/SYSPKAUTH SYSPACKAGESTAT/SYSPKSTAT
+    SYSPACKAGESTMTSTAT/PKGSTMSTAT SYSPARTITIONDISK/SYSPDISK
+    SYSPARTITIONINDEXDISK/SYSPIDISK SYSPARTITIONINDEXES/SYSPINDEX
+    SYSPARTITIONINDEXSTAT/SYSPISTAT SYSPARTITIONMQTS/SYSPMQT SYSPARTITIONSTAT/SYSPSTAT
+    SYSPROGRAMSTAT/SYSPGSTAT SYSPROGRAMSTMTSTAT/PGMSTMSTAT SYSROUTINEAUTH/SYSRTNAUTH
+    SYSROUTINEDEP/SYSRTNDEP SYSROUTINES/SYSROUTINE SYSROUTINES_PREV/SYSROUTINP
+    SYSSCHEMAAUTH/SYSSCHAUTH SYSSEQOBJECTS/SYSSEQOBJ SYSSEQUENCEAUTH/SYSSEQAUTH
+    SYSSEQUENCES/SYSSEQ SYSTABLEDEP/SYSTABDEP SYSTABLEINDEXSTAT/SYSTISTAT
+    SYSTABLESTAT/SYSTSTAT SYSTEM_OBJECT_TYPES/OBJ_TYPES SYSTEM_STATUS_INFO/SYS_STATUS
+    SYSTEM_STATUS_INFO_BASIC/SYS_STAT_B SYSTEM_VALUE_INFO/SYSVALINFO
+    SYSTEXTCOLUMNS/SYSTXTCLMN SYSTEXTCONFIGURATION/SYSTXTCNFG SYSTEXTDEFAULTS/SYSTXTDFLT
+    SYSTEXTINDEXES/SYSTXTINDX SYSTEXTSERVERHISTORY/SYSTXTSRHS SYSTEXTSERVERS/SYSTXTSRVR
+    SYSTRIGGERS/SYSTRIGGER SYSVARIABLEAUTH/SYSVARAUTH SYSVARIABLEDEP/SYSVARDEP
+    SYSVARIABLES/SYSVARS SYSXSROBJECTAUTH/SYSXSRAUTH TABLE_CONSTRAINTS/TABLE_CSTS
+    TABLE_PRIVILEGES/TBLPRIV TAPE_CARTRIDGE_INFO/TAPE_INFO
+    TELNET_SERVER_ATTRIBUTES/TN_ATTR TIME_PROTOCOL_INFO/TIME_PROTO
+    TRACKED_JOB_QUEUES/TRACKED_JQ UDT_PRIVILEGES/UDTPRIV USAGE_PRIVILEGES/USAGEPRIV
+    USER_DEFINED_TYPES/UDTS USER_INDEX_INFO/USRIDX_INF USER_INFO_BASIC/USER_INFOB
+    USER_SPACE_INFO/USRSPC_INF USER_STORAGE/USER_STG VARIABLE_PRIVILEGES/VARPRIV
+    WORKLOAD_GROUP_INFO/WLG_INFO WORKSTATION_INFO/WRKST_INFO XSRANNOTATIONINFO/XSRANNOTAT
+    XSROBJECTCOMPONENTS/XSROBJCOMP XSROBJECTHIERARCHIES/XSROBJHIER
+";
 
 // ---------------------------------------------------------------------
 // Work management, security, system values, routines and the IFS.
@@ -1546,7 +1737,11 @@ SELECT CAST(r.library AS varchar(128)) COLLATE "C" AS specific_schema,
        CAST(NULL AS bytea) AS parm_array,
        CAST(NULL AS varchar(2000)) COLLATE "C" AS long_comment,
        CAST(nullif(r.def ->> 'body', '') AS text) AS routine_definition,
-       CAST(CASE WHEN r.kind = 'PROCEDURE' THEN ' ' END AS char(1)) COLLATE "C" AS function_origin,
+       -- Blank for a procedure; a function's origin E external or Q SQL
+       -- (Db2 for i SQL Reference, SYSROUTINES FUNCTION_ORIGIN).
+       CAST(CASE WHEN r.kind = 'PROCEDURE' THEN ' '
+                 WHEN nullif(r.def ->> 'external', '') IS NOT NULL THEN 'E'
+                 ELSE 'Q' END AS char(1)) COLLATE "C" AS function_origin,
        CAST(CASE WHEN r.kind = 'PROCEDURE' THEN ' '
                  WHEN r.def ->> 'returns' LIKE 'TABLE(%' THEN 'T' ELSE 'S' END AS char(1)) COLLATE "C" AS function_type,
        CAST(NULL AS char(1)) COLLATE "C" AS external_action,
