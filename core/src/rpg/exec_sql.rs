@@ -848,12 +848,38 @@ impl Machine<'_> {
                 };
                 match v {
                     None => match ind {
-                        Some(i) => self.assign(
-                            &crate::rpg::expr::parse(i)?,
-                            &Value::Num(Dec::from_i64(-1)),
-                            Fit::Truncate { half_adjust: false },
-                            false,
-                        )?,
+                        Some(i) => {
+                            self.assign(
+                                &crate::rpg::expr::parse(i)?,
+                                &Value::Num(Dec::from_i64(-1)),
+                                Fit::Truncate { half_adjust: false },
+                                false,
+                            )?;
+                            // The host variable gets its type's empty
+                            // value: zero for a number, blanks for
+                            // characters, UCS-2 included (none in a
+                            // varying field); a date, time or timestamp
+                            // keeps its own (PUB400, IBM i 7.5, 2026-11-18,
+                            // 2026-11-22 and 2026-12-17: a packed field
+                            // that held 9 shows .00; CHAR, VARCHAR, INT,
+                            // ZONED, UCS-2 and float fields that held
+                            // values show blanks, nothing, 0, .0, blanks
+                            // and zero; DATE, TIME and TIMESTAMP keep
+                            // theirs).
+                            let empty = match self.type_of(&t) {
+                                Some(ty) if ty.is_numeric() => Some(Value::Num(Dec::ZERO)),
+                                Some(
+                                    DType::Char(_)
+                                    | DType::Varchar(_)
+                                    | DType::Ucs2(_)
+                                    | DType::VarUcs2(_),
+                                ) => Some(Value::str("")),
+                                _ => None,
+                            };
+                            if let Some(e) = empty {
+                                self.assign(&t, &e, Fit::Truncate { half_adjust: false }, false)?;
+                            }
+                        }
                         None => {
                             return Ok(Some(Outcome::error(
                                 -305,

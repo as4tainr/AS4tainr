@@ -1,0 +1,4 @@
+# Capture: nulls fetched with indicators into host variables of several types.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-null-indicators.txt -f tools/golden/sql-null-indicators
+n215_crt|!system -q "DLTPGM PGM(@LIB@/GN215NI)"; system "CRTSQLRPGI OBJ(@LIB@/GN215NI) SRCSTMF('@HOME@/gld/gn215ni.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n215_nullind|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN215NI)"; cat gn1.out; rm -f gn1.out
