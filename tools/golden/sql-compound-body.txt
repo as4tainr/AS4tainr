@@ -1,0 +1,4 @@
+# Captures: an embedded CREATE PROCEDURE whose body declares variables and holds WHILE, CASE, LOOP, REPEAT, a nested BEGIN ... END and IF, the numbers made text with VARCHAR (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-compound-body.txt -f tools/golden/sql-compound-body
+ncv_crt|!system -q "DLTPGM PGM(@LIB@/GNCMPV)"; system "CRTSQLRPGI OBJ(@LIB@/GNCMPV) SRCSTMF('@HOME@/gld/gncmpv.rpgle') COMMIT(*NONE) OBJTYPE(*PGM) DFTRDBCOL(@LIB@)"
+ncv_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNCMPV)"; cat gn1.out; rm -f gn1.out

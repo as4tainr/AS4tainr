@@ -25253,6 +25253,180 @@ async fn dspsrvpgm_signatures_and_procedure_exports_printed() {
     );
 }
 
+/// EXEC SQL CREATE PROCEDURE with a compound body (BEGIN ... END, its
+/// statements ending in ';', an IF ... END IF and SIGNAL in it) is one
+/// statement; the procedures are called with host variables and
+/// literals, and SIGNAL gives SQLCODE -438 with its SQLSTATE. Expected
+/// values: PUB400, IBM i 7.5, 2026-11-18
+/// (tools/golden/sql-call-procedure.txt n75_sql, without its last CALL:
+/// "CALL 0 42 hi! LIT 0 10 hi!! 0", "OK 0 SIGNAL -438 75001"; the
+/// program wrote the lines to a file, here DSPLY).
+#[tokio::test]
+async fn embedded_create_procedure_with_a_compound_body() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s a int(10);
+dcl-s b int(10);
+dcl-s c varchar(20);
+dcl-s ci int(5);
+dcl-s line varchar(52);
+exec sql set option commit = *none;
+exec sql create or replace procedure LIB/GN75P
+  (in a int, out b int, inout c varchar(20))
+  language sql
+  begin
+    set b = a * 2;
+    set c = c concat '!';
+  end;
+exec sql create or replace procedure LIB/GN75S (in a int)
+  language sql
+  begin
+    if a > 1 then
+      signal sqlstate '75001' set message_text = 'too big';
+    end if;
+  end;
+a = 21;
+b = 0;
+c = 'hi';
+exec sql call LIB/GN75P(:a, :b, :c);
+line = 'CALL ' + %char(sqlcode) + ' ' + %char(b) + ' ' + c;
+exec sql call LIB/GN75P(5, :b, :c :ci);
+line += ' LIT ' + %char(sqlcode) + ' ' + %char(b) + ' ' + c + ' '
+     + %char(ci);
+dsply line;
+a = 1;
+exec sql call LIB/GN75S(:a);
+line = 'OK ' + %char(sqlcode);
+a = 2;
+exec sql call LIB/GN75S(:a);
+line += ' SIGNAL ' + %char(sqlcode) + ' ' + sqlstate;
+dsply line;
+exec sql drop procedure LIB/GN75P;
+exec sql drop procedure LIB/GN75S;
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLCOMP".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        ["CALL 0 42 hi! LIT 0 10 hi!! 0", "OK 0 SIGNAL -438 75001"]
+    );
+}
+
+/// EXEC SQL CREATE PROCEDURE whose compound body declares variables and
+/// holds WHILE, a CASE statement, a labeled LOOP with LEAVE, REPEAT, a
+/// nested BEGIN ... END with a DECLARE of its own, IF and a CASE
+/// expression is one statement; the procedure called with 3 and with 0.
+/// Before it, host variables named BEGIN and CASE (one a subfield of a
+/// qualified data structure) open no block: each statement ends at its
+/// ';'. Expected values: PUB400, IBM i 7.5, two programs this one puts
+/// together: tools/golden/sql-host-variable-names.txt nhv_run
+/// (2026-12-18: "BEGIN 0 7", "CASE 0 8", "N 0 16") and
+/// tools/golden/sql-compound-body.txt ncv_run (2026-12-17: "CREATE 0",
+/// "CALL 0 oeo1-21", "CALL 0 none"); the programs wrote the lines to a
+/// file, here DSPLY.
+#[tokio::test]
+async fn embedded_create_procedure_with_declares_and_loops() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s a int(10);
+dcl-s b varchar(40);
+dcl-s begin int(10);
+dcl-ds d qualified;
+  case int(10);
+end-ds;
+dcl-s n int(10);
+exec sql set option commit = *none;
+exec sql values 7 into :begin;
+dsply ('BEGIN ' + %char(sqlcode) + ' ' + %char(begin));
+exec sql values :begin + 1 into :d.case;
+dsply ('CASE ' + %char(sqlcode) + ' ' + %char(d.case));
+exec sql values :d.case * 2 into :n;
+dsply ('N ' + %char(sqlcode) + ' ' + %char(n));
+exec sql create or replace procedure LIB/GNCMPP (in a int, out b varchar(40))
+  language sql
+  begin
+    declare i int default 0;
+    declare s varchar(40) default '';
+    while i < a do
+      set i = i + 1;
+      case mod(i, 2)
+        when 0 then set s = s concat 'e';
+        else set s = s concat 'o';
+      end case;
+    end while;
+    l1: loop
+      set i = i - 1;
+      if i <= 1 then leave l1; end if;
+    end loop;
+    repeat
+      set i = i + 10;
+      until i > 20
+    end repeat;
+    begin
+      declare t int default 0;
+      if a > 2 then set t = 1; end if;
+      set s = s concat varchar(t) concat '-' concat varchar(i);
+    end;
+    set b = case when a > 0 then s else 'none' end;
+  end;
+dsply ('CREATE ' + %char(sqlcode));
+a = 3;
+exec sql call LIB/GNCMPP(:a, :b);
+dsply ('CALL ' + %char(sqlcode) + ' ' + b);
+a = 0;
+exec sql call LIB/GNCMPP(:a, :b);
+dsply ('CALL ' + %char(sqlcode) + ' ' + b);
+exec sql drop procedure LIB/GNCMPP;
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLCOMP2".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "BEGIN 0 7",
+            "CASE 0 8",
+            "N 0 16",
+            "CREATE 0",
+            "CALL 0 oeo1-21",
+            "CALL 0 none"
+        ]
+    );
+}
+
 /// What IBM's TOBi example project (github.com/IBM/tobi-example) needed,
 /// tools/legacy.sh: its VAT300 and CUS300 unit tests pass.
 ///
