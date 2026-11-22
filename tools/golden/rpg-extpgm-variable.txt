@@ -1,0 +1,7 @@
+# Captures: EXTPGM naming a variable, its value in upper and lower case (two batches: 2026-11-21 n200_*, QDCXLATE; 2026-12-19 t9b_*, a user program and the calling program itself).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-extpgm-variable.txt -f tools/golden/rpg-extpgm-variable
+n200_crt|!system -q "DLTPGM PGM(@LIB@/GN200PV)"; system "CRTSQLRPGI OBJ(@LIB@/GN200PV) SRCSTMF('@HOME@/gld/gn200pv.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n200_pgmvar|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN200PV)"; cat gn1.out; rm -f gn1.out
+t9b_crt_lc|!system -q "DLTPGM PGM(@LIB@/GN9LC)"; system "CRTSQLRPGI OBJ(@LIB@/GN9LC) SRCSTMF('@HOME@/gld/gn9lc.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_crt_lcc|!system -q "DLTPGM PGM(@LIB@/GN9LCC)"; system "CRTSQLRPGI OBJ(@LIB@/GN9LCC) SRCSTMF('@HOME@/gld/gn9lcc.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_run_lcc|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9LCC) PARM('@LIB@')"; cat gn1.out; rm -f gn1.out

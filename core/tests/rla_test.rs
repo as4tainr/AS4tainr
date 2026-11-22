@@ -24067,6 +24067,140 @@ ENDPGM
     assert_eq!(r, ["Grace Hopper"]);
 }
 
+/// EXTPGM naming a variable calls the program its value names as it is
+/// spelled: QDCXLATE converts, and 'qdcxlate' is another name, a program
+/// not found (status 00211). Expected values: PUB400, IBM i 7.5,
+/// 2026-11-21 (tools/golden/rpg-extpgm-variable.txt n200_pgmvar:
+/// "1 0 hello 0 hello 211").
+#[tokio::test]
+async fn extpgm_variable_names_the_program_as_spelled() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s pname char(10) inz('QDCXLATE');
+dcl-pr xlate extpgm(pname);
+  len packed(5:0) const;
+  data char(5);
+  table char(10) const;
+end-pr;
+dcl-s data char(5) inz('hello');
+dcl-s line varchar(200);
+
+callp(e) xlate(5 : data : 'QTCPASC');
+line = %char(data <> 'hello') + ' ' + %char(%status);
+callp(e) xlate(5 : data : 'QTCPEBC');
+line += ' ' + data + ' ' + %char(%status);
+pname = 'qdcxlate';
+callp(e) xlate(5 : data : 'QTCPASC');
+line += ' ' + data + ' ' + %char(%status);
+dsply line;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "PGMVAR".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["1 0 hello 0 hello 211"]);
+}
+
+/// EXTPGM naming a variable, for a program of a user library: in upper
+/// case the program runs; with the library and name in lower case, or the
+/// name alone in lower case, it is not found (status 00211), and so is
+/// the calling program itself named in lower case (not a recursive call).
+/// Expected values: PUB400, IBM i 7.5, 2026-12-19
+/// (tools/golden/rpg-extpgm-variable.txt t9b_run_lcc: "LC RAN", "UPPER 1",
+/// "LOWERQ 211", "LOWER 211", "SELF 202", "SELFLOWER 211"). The programs
+/// are the captured GN9LC and GN9LCC with DSPLY in place of say(). Only
+/// the line's label is checked for UPPER and SELF: status 00001 after a
+/// program that ended with LR on, and 00202 for an active program called
+/// again, are not done here yet (docs/fidelity-gaps.md).
+#[tokio::test]
+async fn extpgm_variable_user_program_lower_case_not_found() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let mut c = runtime::connect_db(&url).await.unwrap();
+    let lc = "**FREE
+ctl-opt dftactgrp(*no);
+dsply 'LC RAN';
+*inlr = *on;
+";
+    let lcc = "**FREE
+ctl-opt dftactgrp(*no);
+dcl-pi *n;
+  lib char(10);
+  inner char(1) options(*nopass);
+end-pi;
+dcl-s pname char(21);
+dcl-c UP 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+dcl-c LO 'abcdefghijklmnopqrstuvwxyz';
+dcl-pr other extpgm(pname);
+  plib char(10) const;
+  pin char(1) const options(*nopass);
+end-pr;
+
+if %parms() > 1;
+  dsply 'INNER RAN';
+  return;
+endif;
+pname = %trim(lib) + '/GN9LC';
+callp(e) other(lib);
+dsply ('UPPER ' + %char(%status));
+pname = %xlate(UP : LO : %trim(lib)) + '/gn9lc';
+callp(e) other(lib);
+dsply ('LOWERQ ' + %char(%status));
+pname = 'gn9lc';
+callp(e) other(lib);
+dsply ('LOWER ' + %char(%status));
+pname = %trim(lib) + '/GN9LCC';
+callp(e) other(lib : 'Y');
+dsply ('SELF ' + %char(%status));
+pname = %xlate(UP : LO : %trim(lib)) + '/gn9lcc';
+callp(e) other(lib : 'Y');
+dsply ('SELFLOWER ' + %char(%status));
+*inlr = *on;
+";
+    catalog::create_program(&mut c, &lib, "GN9LC", "RPGLE", "", lc, true)
+        .await
+        .unwrap();
+    catalog::create_program(&mut c, &lib, "GN9LCC", "RPGLE", "", lcc, true)
+        .await
+        .unwrap();
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "GN9LCC".into(),
+        lcc.into(),
+        vec![lib.clone()],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let got: Vec<&str> = r.messages.iter().map(|m| m.trim_end()).collect();
+    assert_eq!(got.len(), 6, "{got:?}");
+    assert_eq!(got[0], "LC RAN", "{got:?}");
+    assert!(got[1].starts_with("UPPER "), "{got:?}");
+    assert_eq!(got[2..4], ["LOWERQ 211", "LOWER 211"], "{got:?}");
+    assert!(got[4].starts_with("SELF "), "{got:?}");
+    assert_eq!(got[5], "SELFLOWER 211", "{got:?}");
+}
+
 /// What PUB400 showed for verify24 (2026-10-29, tools/golden/
 /// verify24.txt): CPYSRCF's messages (q24_cpysrcf: CPF4011 from a
 /// 92-byte to a 112-byte source file, CPF2889 when the member is added,
