@@ -2,4 +2,8 @@
 # Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-compile-refusals.txt -f tools/golden/rpg-compile-refusals
 n217_occur|!system "CRTBNDRPG PGM(@LIB@/GN217OC) SRCSTMF('@HOME@/gld/gn217oc.rpgle')"
 n217_concat|!system "CRTBNDRPG PGM(@LIB@/GN217CN) SRCSTMF('@HOME@/gld/gn217cn.rpgle')"
+n217_timedate|!system "CRTBNDRPG PGM(@LIB@/GN217TD) SRCSTMF('@HOME@/gld/gn217td.rpgle')"
+n217_datetime|!system -q "DLTPGM PGM(@LIB@/GN217DT)"; system "CRTBNDRPG PGM(@LIB@/GN217DT) SRCSTMF('@HOME@/gld/gn217dt.rpgle')" && system "CALL PGM(@LIB@/GN217DT)"
+t9_crt_dpt|!system -q "DLTPGM PGM(@LIB@/GN9DPT)"; system "CRTSQLRPGI OBJ(@LIB@/GN9DPT) SRCSTMF('@HOME@/gld/gn9dpt.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9_run_dpt|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9DPT)"; cat gn1.out; rm -f gn1.out
 t9b_crt_oc0|!system -q "DLTPGM PGM(@LIB@/GN9OC0)"; system "CRTBNDRPG PGM(@LIB@/GN9OC0) SRCSTMF('@HOME@/gld/gn9oc0.rpgle')"

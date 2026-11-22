@@ -8765,6 +8765,50 @@ async fn a_numeric_operand_of_concat_does_not_compile() {
     .await;
 }
 
+/// A time plus a date: RNF7421 and RNF7416, severity 30
+/// (n217_timedate); a date plus a time compiles (n217_datetime).
+#[tokio::test]
+async fn a_time_plus_a_date_does_not_compile() {
+    let _ = require_db!();
+    let decl =
+        "dcl-s d date inz(d'2026-01-31');\ndcl-s t time inz(t'09.15.00');\ndcl-s z timestamp;\n\n";
+    refused_by_the_compiler("TPLUSD", &format!("{decl}z = t + d;\n"), "*RNF7421 30").await;
+    refused_by_the_compiler("TPLUSD", &format!("{decl}z = t + d;\n"), "*RNF7416 30").await;
+    // The captured `z = d + t` compiles: the program is created
+    // (tools/golden/rpg-compile-refusals.txt t9_crt_dpt, PUB400, IBM i 7.5,
+    // 2026-12-19: RNS9304; this source, compiled with CRTSQLRPGI as there).
+    let (e, listing) = compiled_source(
+        "GN9DPT",
+        "SQLRPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9dpt.rpgle"),
+    )
+    .await;
+    assert!(e.is_empty(), "GN9DPT: {e}\n{listing}");
+    assert!(!listing.contains("*RNF7421"), "GN9DPT: {listing}");
+    // The date first: the program is created (n217_datetime: RNS9304)
+    // and runs (tools/golden/rpg-compile-refusals.txt t9_run_dpt, PUB400,
+    // IBM i 7.5, 2026-12-19: 2026-01-31-09.15.00.000000; the copy run here
+    // does not show z, so only its ending with no error is checked).
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    let src = format!("**FREE\nctl-opt dftactgrp(*no);\n{decl}z = d + t;\n*inlr = *on;\n");
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "DPLUST".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":
