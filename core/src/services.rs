@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 72";
+const VERSION: &str = "as4tainr services 73";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -1896,6 +1896,25 @@ SELECT CAST(p.library AS varchar(128)) COLLATE "C" AS specific_schema,
        CAST('NO' AS varchar(3)) COLLATE "C" AS normalize_data,
        CAST(p.dft AS text) AS "default"
   FROM p;
+-- SYSFUNCS: the functions of SYSROUTINES with SYSFUNCS's columns (PUB400's
+-- SYSCOLUMNS, tools/golden/columns.txt c_cols); INLINE NO (as4tainr
+-- does not inline a function's body into the statement), PIPELINED and
+-- RESTRICT_ON_DROP NO.
+CREATE OR REPLACE VIEW qsys2.sysfuncs AS
+SELECT r.specific_schema, r.specific_name,
+       r.routine_schema, r.routine_name, r.routine_created, r.routine_definer, r.routine_body,
+       r.external_name, r.external_language, r.parameter_style, r.is_deterministic,
+       r.sql_data_access, r.sql_path, r.parm_signature, r.number_of_results, r.in_parms,
+       r.long_comment, r.routine_definition, r.function_origin, r.function_type,
+       r.external_action, r.is_null_call, r.scratch_pad, r.final_call, r.parallelizable,
+       r.dbinfo, r.source_specific_schema, r.source_specific_name, r.is_user_defined_cast,
+       r.cardinality, r.fenced, r.iasp_number, r.rounding_mode,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS inline,
+       r.routine_text, r.secure,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS pipelined,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS restrict_on_drop
+  FROM qsys2.sysroutines r
+ WHERE r.routine_type = 'FUNCTION';
 "#;
 
 /// Text from bytes in a CCSID (IFS_READ).
@@ -3212,7 +3231,7 @@ fn work_services() -> String {
          GRANT SELECT ON qsys2.sysfiles, qsys2.program_info, qsys2.syspartitionstat TO {SQL_ROLE};
          GRANT SELECT ON qsys2.bound_srvpgm_info TO {SQL_ROLE};
          GRANT SELECT ON qsys2.library_list_info, qsys2.user_info, qsys2.system_value_info,
-               qsys2.sysroutines, qsys2.sysparms, qsys2.environment_variable_info,
+               qsys2.sysroutines, qsys2.sysparms, qsys2.sysfuncs, qsys2.environment_variable_info,
                qsys2.env_vars TO {SQL_ROLE};",
         library_list_info(),
         user_info(),

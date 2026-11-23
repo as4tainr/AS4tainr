@@ -2570,6 +2570,25 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
         ix[0].starts_with(&format!("ITEMSIX|ITEMSIX|Not unique|QSECOFR|{lib}|ITEMS|")),
         "{ix:?}"
     );
+    // IBM i Access Client Solutions' function and trigger lists
+    // (AS4TAINR_HOSTDB_TRACE 2026-11-22, tools/golden/objects/acsfunc.sql
+    // and acstrig.sql): SYSROUTINES joined to SYSPARMS and SYSFUNCS, OWES
+    // a table function (returns Table, one input parameter); SYSTRIGGERS
+    // by SQL_PATH, EVENTINSERT... (none in this schema).
+    let read = |f: &str| {
+        std::fs::read_to_string(format!(
+            "{}/../tools/golden/objects/{f}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .replace("'AS4TRAINR1'", &format!("'{lib}'"))
+    };
+    let f = rows(read("acsfunc.sql")).await;
+    assert!(
+        f.iter().any(|r| r.starts_with("OWES|OWES|SQL|Table|1|")),
+        "{f:?}"
+    );
+    assert_eq!(rows(read("acstrig.sql")).await, Vec::<String>::new());
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,

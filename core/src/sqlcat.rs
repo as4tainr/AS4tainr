@@ -159,7 +159,20 @@ SELECT CAST(t.library AS varchar(128)) COLLATE "C" AS trigger_schema,
        CAST(t.definer AS varchar(128)) COLLATE "C" AS trigger_definer,
        CAST(t.library AS char(10)) COLLATE "C" AS system_trigger_schema,
        CAST(t.file_lib AS char(10)) COLLATE "C" AS system_event_object_schema,
-       CAST(t.file AS char(10)) COLLATE "C" AS system_event_object_table
+       CAST(t.file AS char(10)) COLLATE "C" AS system_event_object_table,
+       -- The columns IBM i Access Client Solutions' trigger list reads
+       -- (AS4TAINR_HOSTDB_TRACE 2026-11-22; names and types: PUB400's
+       -- SYSCOLUMNS, tools/golden/tables.txt t_cols): SQL_PATH set for an
+       -- SQL trigger (the default path, Db2 for i SQL Reference, CURRENT
+       -- PATH), null for an external one; enabled, not secure or mirrored;
+       -- the events of a multiple-event trigger.
+       CAST('"QSYS","QSYS2","SYSPROC","SYSIBMADM","' || t.definer || '"' AS varchar(3483)) COLLATE "C" AS sql_path,
+       CAST('Y' AS varchar(1)) COLLATE "C" AS enabled,
+       CAST('N' AS char(1)) COLLATE "C" AS secure,
+       CAST(CASE WHEN t.events LIKE '%UPDATE%' THEN 'Y' ELSE 'N' END AS char(1)) COLLATE "C" AS eventupdate,
+       CAST(CASE WHEN t.events LIKE '%INSERT%' THEN 'Y' ELSE 'N' END AS char(1)) COLLATE "C" AS eventinsert,
+       CAST(CASE WHEN t.events LIKE '%DELETE%' THEN 'Y' ELSE 'N' END AS char(1)) COLLATE "C" AS eventdelete,
+       CAST('N' AS char(1)) COLLATE "C" AS mirrored
   FROM as4tainr.sql_triggers t
   LEFT JOIN as4tainr.files f ON f.library = t.file_lib AND f.name = t.file
  WHERE EXISTS (SELECT 1 FROM pg_trigger pt JOIN pg_class pc ON pc.oid = pt.tgrelid
@@ -174,7 +187,12 @@ SELECT CAST(x.trg_lib AS varchar(128)), CAST(x.trg AS varchar(128)),
        CAST(x.added AS timestamp), CAST(x.pgm AS varchar(10)), CAST(x.pgm_lib AS varchar(10)),
        CAST('Y' AS char(1)), CAST('DB2ROW' AS varchar(6)), CAST(NULL AS varchar(50)),
        CAST(x.added AS timestamp), CAST(NULL AS varchar(128)),
-       CAST(x.trg_lib AS char(10)), CAST(x.library AS char(10)), CAST(x.file AS char(10))
+       CAST(x.trg_lib AS char(10)), CAST(x.library AS char(10)), CAST(x.file AS char(10)),
+       CAST(NULL AS varchar(3483)), CAST('Y' AS varchar(1)), CAST('N' AS char(1)),
+       CAST(CASE WHEN x.event = '*UPDATE' THEN 'Y' ELSE 'N' END AS char(1)),
+       CAST(CASE WHEN x.event = '*INSERT' THEN 'Y' ELSE 'N' END AS char(1)),
+       CAST(CASE WHEN x.event = '*DELETE' THEN 'Y' ELSE 'N' END AS char(1)),
+       CAST('N' AS char(1))
   FROM as4tainr.file_triggers x
   LEFT JOIN as4tainr.files f ON f.library = x.library AND f.name = x.file;
 
