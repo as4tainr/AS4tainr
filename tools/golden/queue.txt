@@ -46,3 +46,4 @@ schemas
 tables
 columns
 objects
+indexes|objects

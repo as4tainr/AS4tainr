@@ -23,7 +23,7 @@ use crate::sql::SQL_ROLE;
 // ORDER BY sorts as Db2 for i's *HEX sort sequence does ('*PUBLIC' before
 // names), whatever the database's default collation is.
 // 10-12: Db2 scalar functions CHAR, DIGITS, TIMESTAMP, VARCHAR_FORMAT (sqlfn.rs).
-const VERSION: &str = "as4tainr services 71";
+const VERSION: &str = "as4tainr services 72";
 
 /// The buffer length of a field in a record (what an RPG program reads),
 /// from its DDS data type, length and decimal positions.
@@ -740,6 +740,93 @@ SELECT
        CAST(NULL AS varchar(2000)) COLLATE "C" AS long_comment
  WHERE false;
 
+
+-- SYSINDEXSTAT: statistics of the indexes (columns and types: PUB400's
+-- SYSCOLUMNS, tools/golden/columns.txt c_cols), one row per SQL index of
+-- SYSINDEXES, owned by itself: valid, created when the index was, no
+-- use counted, the key columns' names, not sparse, derived or
+-- partitioned, sort sequence *HEX. Sizes and counts as4tainr does not
+-- keep are 0 or null; a keyed logical or physical file is not in it
+-- (fidelity-gaps).
+CREATE OR REPLACE VIEW qsys2.sysindexstat AS
+SELECT CAST(ix.index_schema AS varchar(128)) COLLATE "C" AS index_schema,
+       CAST(ix.index_name AS varchar(128)) COLLATE "C" AS index_name,
+       CAST(ix.system_index_name AS varchar(128)) COLLATE "C" AS index_partition,
+       CAST(ix.index_owner AS varchar(128)) COLLATE "C" AS index_owner,
+       CAST(ix.index_text AS varchar(50)) COLLATE "C" AS index_text,
+       CAST(ix.table_schema AS varchar(128)) COLLATE "C" AS table_schema,
+       CAST(ix.table_name AS varchar(128)) COLLATE "C" AS table_name,
+       CAST(ix.system_table_name AS varchar(128)) COLLATE "C" AS table_partition,
+       CAST('YES' AS varchar(3)) COLLATE "C" AS index_valid,
+       CAST(ix.created AS timestamp) AS index_create_timestamp,
+       CAST(ix.created AS timestamp) AS create_timestamp,
+       CAST(ix.created AS timestamp) AS last_build_timestamp,
+       CAST(NULL AS timestamp) AS last_query_use,
+       CAST(NULL AS timestamp) AS last_statistics_use,
+       CAST(0 AS bigint) AS query_use_count,
+       CAST(0 AS bigint) AS query_statistics_count,
+       CAST(NULL AS timestamp) AS last_used_timestamp,
+       CAST(0 AS integer) AS days_used_count,
+       CAST(NULL AS timestamp) AS last_reset_timestamp,
+       CAST(ix.column_count AS bigint) AS number_key_columns,
+       CAST(coalesce((SELECT string_agg(k.column_name, ', ' ORDER BY k.ordinal_position)
+                        FROM qsys2.syskeys k
+                       WHERE k.index_schema = ix.index_schema AND k.system_index_name = ix.system_index_name), '')
+            AS varchar(1024)) COLLATE "C" AS column_names,
+       CAST(0 AS bigint) AS number_keys,
+       CAST(0 AS bigint) AS index_size,
+       CAST(NULL AS bigint) AS number_pages,
+       CAST(NULL AS integer) AS logical_page_size,
+       CAST(CASE ix.is_unique WHEN 'U' THEN 'UNIQUE' ELSE 'NOT UNIQUE' END AS varchar(21)) COLLATE "C" AS "unique",
+       CAST(NULL AS integer) AS maximum_key_length,
+       CAST(NULL AS varchar(96)) COLLATE "C" AS unique_partial_key_values,
+       CAST(NULL AS integer) AS overflow_values,
+       CAST(NULL AS integer) AS evi_code_size,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS sparse,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS derived_key,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS partitioned,
+       CAST('MAX1TB' AS varchar(5)) COLLATE "C" AS accpth_type,
+       CAST('*HEX' AS varchar(12)) COLLATE "C" AS sort_sequence,
+       CAST(NULL AS char(3)) COLLATE "C" AS language_identifier,
+       CAST(NULL AS char(10)) COLLATE "C" AS sort_sequence_schema,
+       CAST(NULL AS char(10)) COLLATE "C" AS sort_sequence_name,
+       CAST(0 AS integer) AS estimated_build_time,
+       CAST(NULL AS integer) AS last_build_time,
+       CAST(NULL AS bigint) AS last_build_keys,
+       CAST(NULL AS smallint) AS last_build_degree,
+       CAST(NULL AS char(1)) COLLATE "C" AS last_build_type,
+       CAST(NULL AS timestamp) AS last_invalidation_timestamp,
+       CAST(NULL AS smallint) AS last_invalidation_reason_code,
+       CAST(NULL AS smallint) AS last_invalidation_reason_type,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS index_held,
+       CAST(NULL AS varchar(11)) COLLATE "C" AS maintenance,
+       CAST(NULL AS integer) AS delayed_maint_keys,
+       CAST(NULL AS varchar(10)) COLLATE "C" AS recovery,
+       CAST(NULL AS varchar(8)) COLLATE "C" AS rounding_mode,
+       CAST(NULL AS varchar(3)) COLLATE "C" AS decfloat_warning,
+       CAST(0 AS bigint) AS logical_reads,
+       CAST(0 AS bigint) AS sequential_reads,
+       CAST(0 AS bigint) AS random_reads,
+       CAST(NULL AS varchar(1024)) COLLATE "C" AS search_condition,
+       CAST(NULL AS varchar(3)) COLLATE "C" AS search_condition_has_udf,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS keep_in_memory,
+       CAST('NO' AS varchar(3)) COLLATE "C" AS media_preference,
+       CAST(NULL AS varchar(1024)) COLLATE "C" AS include_expression,
+       CAST(ix.index_schema AS varchar(128)) COLLATE "C" AS owning_index_schema,
+       CAST(ix.index_name AS varchar(128)) COLLATE "C" AS owning_index_name,
+       CAST('INDEX' AS varchar(11)) COLLATE "C" AS owning_index_type,
+       CAST(ix.index_owner AS varchar(128)) COLLATE "C" AS owning_index_owner,
+       CAST(ix.system_index_schema AS char(10)) COLLATE "C" AS owning_system_index_schema,
+       CAST(ix.system_index_name AS char(10)) COLLATE "C" AS owning_system_index_name,
+       CAST(ix.index_text AS varchar(50)) COLLATE "C" AS owning_index_text,
+       CAST(ix.system_index_name AS varchar(128)) COLLATE "C" AS owning_index_partition,
+       CAST(ix.system_index_schema AS char(10)) COLLATE "C" AS system_index_schema,
+       CAST(ix.system_index_name AS char(10)) COLLATE "C" AS system_index_name,
+       CAST(ix.system_table_schema AS char(10)) COLLATE "C" AS system_table_schema,
+       CAST(ix.system_table_name AS char(10)) COLLATE "C" AS system_table_name,
+       CAST(ix.system_table_name AS char(10)) COLLATE "C" AS system_table_member
+  FROM qsys2.sysindexes ix;
+
 "#;
 
 /// QSYS2.OBJECT_STATISTICS's result columns, in IBM's order: (name, type,
@@ -1007,7 +1094,7 @@ pub async fn init(client: &Client) -> Result<()> {
              GRANT USAGE ON SCHEMA systools TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION systools.spooled_file_data(varchar, varchar, integer) TO {SQL_ROLE};
              GRANT USAGE ON SCHEMA qsys TO {SQL_ROLE};
-             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods, qsys2.syscolumns2, qsys2.sysfields, qsys2.systypes, qsys2.syscontrols, qsys2.syspackage, qsys2.xsrobjects TO {SQL_ROLE};
+             GRANT SELECT ON qsys.qadbxfil, qsys.qadbxrmtnm, qsys2.syscatalogs, qsys2.sysperiods, qsys2.syscolumns2, qsys2.sysfields, qsys2.systypes, qsys2.syscontrols, qsys2.syspackage, qsys2.xsrobjects, qsys2.sysindexstat TO {SQL_ROLE};
              GRANT EXECUTE ON FUNCTION qsys2.delimit_name(varchar) TO {SQL_ROLE};
              GRANT SELECT ON qsys2.sysschemas, qsys2.systables, qsys2.syscolumns,
                    qsys2.sysindexes, qsys2.syskeys, qsys2.sysviews TO {SQL_ROLE};

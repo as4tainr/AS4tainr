@@ -2554,6 +2554,22 @@ CREATE TABLE {lib}.OBJS AS (SELECT OBJNAME, OBJTYPE, CURRENT TIMESTAMP AS TS FRO
             "{want} in {all:?}"
         );
     }
+    // IBM i Access Client Solutions' index list (AS4TAINR_HOSTDB_TRACE
+    // 2026-11-22, tools/golden/objects/acsindex.sql): SYSINDEXES joined to
+    // SYSINDEXSTAT, an index not unique (IS_UNIQUE D, Db2 for i SQL
+    // Reference, SYSINDEXES) on its table.
+    let acs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tools/golden/objects/acsindex.sql"
+    ))
+    .unwrap()
+    .replace("'AS4TRAINR1'", &format!("'{lib}'"));
+    let ix = rows(acs).await;
+    assert_eq!(ix.len(), 1, "{ix:?}");
+    assert!(
+        ix[0].starts_with(&format!("ITEMSIX|ITEMSIX|Not unique|QSECOFR|{lib}|ITEMS|")),
+        "{ix:?}"
+    );
     assert_eq!(
         rows("SELECT CATALOG_NAME, CATALOG_STATUS, CATALOG_TYPE FROM QSYS2.SYSCATALOGS".into())
             .await,
