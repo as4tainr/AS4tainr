@@ -8931,6 +8931,18 @@ async fn date_of_sys_does_not_compile() {
     .await;
 }
 
+/// EXSR in a subprocedure of a subroutine of the main procedure does not
+/// compile: RNF7030 and RNF7018, severity 30. Expected values: PUB400,
+/// IBM i 7.5, 2026-11-15 (tools/golden/rpg-exsr-main-subroutine.txt
+/// n45_crt_sr: `exsr mainsr;` in a subprocedure, RNS9310).
+#[tokio::test]
+async fn exsr_of_the_main_procedures_subroutine_does_not_compile() {
+    let _ = require_db!();
+    // The source n45_crt_sr compiled (its comment lines 2-4 reworded).
+    let src = include_str!("../../tools/golden/rpg-exsr-main-subroutine/gn45sr.rpgle");
+    refused_source("EXSRMAIN", "RPGLE", src, &["*RNF7030 30", "*RNF7018 30"]).await;
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":

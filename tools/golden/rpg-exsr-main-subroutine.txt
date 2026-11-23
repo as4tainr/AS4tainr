@@ -1,0 +1,3 @@
+# Captures: EXSR in a subprocedure of a subroutine of the main procedure (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-exsr-main-subroutine.txt -f tools/golden/rpg-exsr-main-subroutine
+n45_crt_sr|!system "CRTBNDRPG PGM(@LIB@/GN45SR) SRCSTMF('@HOME@/gld/gn45sr.rpgle')"
