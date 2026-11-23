@@ -2287,6 +2287,14 @@ impl<'a> Machine<'a> {
                     .map_err(|_| anyhow!("CPF4101: File {n} not found."))?;
             }
         }
+        // A keyed declaration of an SQL table resolved at open (EXTFILE, or
+        // not found at compile time): its primary key, as at compile.
+        if self.prog.files[i].decl.keyed && self.prog.files[i].decl.device == "DISK" {
+            self.block(crate::catalog::keyed_by_primary_key(
+                self.io.client,
+                &mut fref,
+            ))?;
+        }
         let fi = &self.prog.files[i];
         let update = fi.decl.usage == 'U';
         let need = if update || fi.decl.usage == 'O' || fi.decl.add {
