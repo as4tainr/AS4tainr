@@ -6991,6 +6991,49 @@ async fn sql_long_names() {
     }
 }
 
+/// UPPER and LOWER of a CHAR host variable keep its trailing blanks: the
+/// result has the argument's type and length, so CONCAT puts '!' after
+/// them. Expected values: UPPER, PUB400, IBM i 7.5, 2026-11-18
+/// (tools/golden/sql-host-variables.txt n70_sql: "VALUES 0 TWO       !");
+/// UPPER and LOWER, the Db2 for i SQL Reference, IBM i 7.5, read
+/// 2026-12-17: each gives a result of the argument's data type and
+/// length (https://www.ibm.com/docs/en/i/7.5.0?topic=functions-upper,
+/// https://www.ibm.com/docs/en/i/7.5.0?topic=functions-lower). No capture
+/// runs LOWER.
+#[tokio::test]
+async fn upper_of_a_char_host_variable_keeps_its_blanks() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s key char(10);
+dcl-s res varchar(30);
+key = 'two';
+exec sql values upper(:key) concat '!' into :res;
+dsply ('VALUES ' + %char(sqlcode) + ' ' + res);
+key = 'ONE';
+exec sql values lower(:key) concat '!' into :res;
+dsply ('LOWER ' + %char(sqlcode) + ' ' + res);
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLUPPER".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["VALUES 0 TWO       !", "LOWER 0 one       !"]);
+}
+
 /// Views, identity columns and ALTER TABLE (Db2 for i SQL Reference):
 /// an identity column GENERATED ALWAYS (START WITH 1000 INCREMENT BY 5)
 /// numbers rows 1000, 1005, ...; a record written by a program gets the
