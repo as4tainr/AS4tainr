@@ -1,0 +1,6 @@
+# Captures: DIM(*AUTO) and DIM(*VAR) arrays indexed and sized past their dimension (n47_*: 2026-11-15); *NEXT past a DIM(*AUTO) dimension and %ELEM set past the dimension and below zero (t9b_*: 2026-12-19). Each batch was run on its own.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-varying-dim-past-dimension.txt -f tools/golden/rpg-varying-dim-past-dimension
+n47_crt_var|!system "CRTSQLRPGI OBJ(@LIB@/GN47VAR) SRCSTMF('@HOME@/gld/gn47var.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n47_var|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN47VAR)"; cat gn1.out; rm -f gn1.out
+t9b_crt_var2|!system -q "DLTPGM PGM(@LIB@/GN9VAR2)"; system "CRTSQLRPGI OBJ(@LIB@/GN9VAR2) SRCSTMF('@HOME@/gld/gn9var2.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_run_var2|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9VAR2)"; cat gn1.out; rm -f gn1.out
