@@ -9,6 +9,10 @@ t9_crt_dpt|!system -q "DLTPGM PGM(@LIB@/GN9DPT)"; system "CRTSQLRPGI OBJ(@LIB@/G
 t9_run_dpt|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9DPT)"; cat gn1.out; rm -f gn1.out
 t9_crt_dur|!system -q "DLTPGM PGM(@LIB@/GN9DUR)"; system "CRTSQLRPGI OBJ(@LIB@/GN9DUR) SRCSTMF('@HOME@/gld/gn9dur.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 t9_run_dur|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9DUR)"; cat gn1.out; rm -f gn1.out
+t9_crt_is1|!system -q "DLTPGM PGM(@LIB@/GN9IS1)"; system "CRTSQLRPGI OBJ(@LIB@/GN9IS1) SRCSTMF('@HOME@/gld/gn9is1.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9_run_is1|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9IS1)"; cat gn1.out; rm -f gn1.out
+t9_crt_is2|!system -q "DLTPGM PGM(@LIB@/GN9IS2)"; system "CRTSQLRPGI OBJ(@LIB@/GN9IS2) SRCSTMF('@HOME@/gld/gn9is2.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9_run_is2|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9IS2)"; cat gn1.out; rm -f gn1.out
 t9b_crt_oc0|!system -q "DLTPGM PGM(@LIB@/GN9OC0)"; system "CRTBNDRPG PGM(@LIB@/GN9OC0) SRCSTMF('@HOME@/gld/gn9oc0.rpgle')"
 t9b_crt_fl2|!system -q "DLTPGM PGM(@LIB@/GN9FL2)"; system "CRTSQLRPGI OBJ(@LIB@/GN9FL2) SRCSTMF('@HOME@/gld/gn9fl2.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 t9b_crt_fl3|!system -q "DLTPGM PGM(@LIB@/GN9FL3)"; system "CRTSQLRPGI OBJ(@LIB@/GN9FL3) SRCSTMF('@HOME@/gld/gn9fl3.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
@@ -19,3 +23,7 @@ t9b_crt_dc8|!system -q "DLTPGM PGM(@LIB@/GN9DC8)"; system "CRTBNDRPG PGM(@LIB@/G
 t9b_crt_dc9|!system -q "DLTPGM PGM(@LIB@/GN9DC9)"; system "CRTBNDRPG PGM(@LIB@/GN9DC9) SRCSTMF('@HOME@/gld/gn9dc9.rpgle')"
 t9b_crt_dp7|!system -q "DLTPGM PGM(@LIB@/GN9DP7)"; system "CRTBNDRPG PGM(@LIB@/GN9DP7) SRCSTMF('@HOME@/gld/gn9dp7.rpgle')"
 t9b_crt_dp8|!system -q "DLTPGM PGM(@LIB@/GN9DP8)"; system "CRTSQLRPGI OBJ(@LIB@/GN9DP8) SRCSTMF('@HOME@/gld/gn9dp8.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_crt_is3|!system -q "DLTPGM PGM(@LIB@/GN9IS3)"; system "CRTSQLRPGI OBJ(@LIB@/GN9IS3) SRCSTMF('@HOME@/gld/gn9is3.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_run_is3|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9IS3)"; cat gn1.out; rm -f gn1.out
+t9b_crt_is4|!system -q "DLTPGM PGM(@LIB@/GN9IS4)"; system "CRTSQLRPGI OBJ(@LIB@/GN9IS4) SRCSTMF('@HOME@/gld/gn9is4.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_run_is4|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9IS4)"; cat gn1.out; rm -f gn1.out

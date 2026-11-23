@@ -9047,6 +9047,129 @@ async fn date_of_a_value_too_short_for_iso_does_not_compile() {
     .await;
 }
 
+/// A numeric indicator used in an expression and set nowhere in the
+/// program: RNF7503 and RNF7030, severity 30
+/// (tools/golden/rpg-cases-recaptured.txt n220_crt_ind, PUB400,
+/// IBM i 7.5, 2026-11-23: `if *in60;`). Set by an assignment or by SETON,
+/// it compiles and runs; set by MOVE or MOVEL, too.
+#[tokio::test]
+async fn an_indicator_set_nowhere_does_not_compile() {
+    let _ = require_db!();
+    // `MOVE *ON *IN60` and `MOVEL *ON *IN61`, then IF of the indicator:
+    // the programs are created (tools/golden/rpg-compile-refusals.txt
+    // t9b_crt_is3 and t9b_crt_is4, PUB400, IBM i 7.5, 2026-12-19: RNS9304;
+    // these sources, compiled with CRTSQLRPGI as there) and show ON
+    // (t9b_run_is3, t9b_run_is4). The captured programs write ON to a
+    // stream file; the copies run below show it with DSPLY. `*in60 = *on`
+    // and `SETON 60`, then IF of the indicator: created too
+    // (t9_crt_is1 and t9_crt_is2, PUB400, IBM i 7.5, 2026-12-19: RNS9304;
+    // these sources, compiled with CRTSQLRPGI as there).
+    for (name, src) in [
+        (
+            "GN9IS1",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is1.rpgle"),
+        ),
+        (
+            "GN9IS2",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is2.rpgle"),
+        ),
+        (
+            "GN9IS3",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is3.rpgle"),
+        ),
+        (
+            "GN9IS4",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is4.rpgle"),
+        ),
+    ] {
+        let (e, listing) = compiled_source(name, "SQLRPGLE", src).await;
+        assert!(e.is_empty(), "{name}: {e}\n{listing}");
+        assert!(!listing.contains("*RNF7503"), "{name}: {listing}");
+    }
+    {
+        use as4tainr_core::rpg;
+        let url = db_url().unwrap();
+        let (_client, lib) = setup(&url).await;
+        for (name, op, ind) in [("MOVEIND", "MOVE ", "60"), ("MOVELIND", "MOVEL", "61")] {
+            let src = format!(
+                "     C                   {op}     *ON           *IN{ind}\n     C                   IF        *IN{ind}\n     C     'ON'          DSPLY\n     C                   ENDIF\n     C                   SETON                                        LR\n"
+            );
+            let r = rpg::call(
+                &url,
+                vec![lib.clone()],
+                "QSECOFR".into(),
+                None,
+                None,
+                None,
+                name.into(),
+                src,
+                vec![],
+            )
+            .await
+            .unwrap();
+            assert!(r.error.is_none(), "{name}: {:?}", r.error);
+            // t9b_run_is3 and t9b_run_is4: ON.
+            assert_eq!(r.messages, ["ON"], "{name}");
+        }
+    }
+    let body = "dcl-s x int(10);\nif *in60;\n  x = 1;\nendif;\n";
+    refused_by_the_compiler("IND60", body, "*RNF7503 30").await;
+    refused_by_the_compiler("IND60", body, "*RNF7030 30").await;
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    for (name, src) in [
+        (
+            "INDSET1",
+            "**FREE\nctl-opt dftactgrp(*no);\n*in60 = *on;\nif *in60;\n  dsply 'ON';\nendif;\n*inlr = *on;\n",
+        ),
+        (
+            "INDSET2",
+            "     C                   SETON                                        60\n     C                   IF        *IN60\n     C     'ON'          DSPLY\n     C                   ENDIF\n     C                   SETON                                        LR\n",
+        ),
+    ] {
+        let r = rpg::call(
+            &url,
+            vec![lib.clone()],
+            "QSECOFR".into(),
+            None,
+            None,
+            None,
+            name.into(),
+            src.into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(r.error.is_none(), "{name}: {:?}", r.error);
+        // tools/golden/rpg-compile-refusals.txt t9_run_is1 and t9_run_is2
+        // (PUB400, IBM i 7.5, 2026-12-19): ON.
+        assert_eq!(r.messages, ["ON"], "{name}");
+    }
+}
+
+/// A constant index past a DIM(*AUTO) array's dimension as an
+/// assignment's target: RNF0530, severity 20; %ELEM of a DIM(*VAR) array
+/// set to a constant past its dimension: RNF7563, severity 30
+/// (tools/golden/rpg-cases-recaptured.txt n220_crt_aut and
+/// n220_crt_var, PUB400, IBM i 7.5, 2026-11-23).
+#[tokio::test]
+async fn constant_indexes_past_a_varying_dimension_do_not_compile() {
+    let _ = require_db!();
+    refused_by_the_compiler(
+        "AUTO6",
+        "dcl-s au int(10) dim(*auto : 5);\nau(6) = 1;\n",
+        "*RNF0530 20",
+    )
+    .await;
+    refused_by_the_compiler(
+        "VARSET5",
+        "dcl-s va int(10) dim(*var : 4);\n%elem(va) = 5;\n",
+        "*RNF7563 30",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":
