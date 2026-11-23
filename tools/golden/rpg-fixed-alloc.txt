@@ -1,0 +1,6 @@
+# Captures: heap storage: %ALLOC, %REALLOC, DEALLOC, and fixed-form ALLOC and REALLOC (n51_*: 2026-11-16); a fixed-form program with ALLOC, REALLOC, CAT, DEALLOC(N) and IF (t9b_*: 2026-12-19). Each batch was run on its own.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-fixed-alloc.txt -f tools/golden/rpg-fixed-alloc
+n51_crt_heap|!system "CRTSQLRPGI OBJ(@LIB@/GN51HEAP) SRCSTMF('@HOME@/gld/gn51heap.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n51_heap|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN51HEAP)"; cat gn1.out; rm -f gn1.out
+t9b_crt_fxa|!system -q "DLTPGM PGM(@LIB@/GN9FXA)"; system "CRTSQLRPGI OBJ(@LIB@/GN9FXA) SRCSTMF('@HOME@/gld/gn9fxa.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_run_fxa|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9FXA)"; cat gn1.out; rm -f gn1.out

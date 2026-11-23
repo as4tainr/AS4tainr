@@ -8115,6 +8115,55 @@ async fn rpg_fixed_to_free_conversion_runs_the_same() {
     }
 }
 
+/// Fixed-form ALLOC and REALLOC: the length in factor 2, the pointer in
+/// the result field; REALLOC keeps the storage's bytes. Expected values:
+/// PUB400, IBM i 7.5, 2026-12-19 (tools/golden/rpg-fixed-alloc.txt
+/// t9b_crt_fxa and t9b_run_fxa: "FIXED [FIXED]", "FIXED DEALLOC NULL").
+/// The captured gn9fxa.rpgle is this program, its H and D specifications,
+/// CAT, DEALLOC(N) and IF included, with each DSPLY replaced by
+/// `CALLP say(%trimr(T))`, a procedure that wrote the line to a stream
+/// file with QSYS2.IFS_WRITE_UTF8. The same two lines came from the
+/// free-form steps of n51_heap (2026-11-16).
+#[tokio::test]
+async fn fixed_form_alloc_and_realloc_run() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"     H DFTACTGRP(*NO)
+     D r               s               *
+     D c5              s              5    based(r)
+     D n               s             10i 0 inz(0)
+     C                   ALLOC     5             R
+     C                   EVAL      C5 = 'FIXED'
+     C                   EVAL      N = 5
+     C                   REALLOC   N             R
+     C     'FIXED ['     CAT       C5:0          T                20
+     C                   CAT       ']':0         T
+     C     T             DSPLY
+     C                   DEALLOC(N)              R
+     C                   IF        R = *NULL
+     C                   EVAL      T = 'FIXED DEALLOC NULL'
+     C     T             DSPLY
+     C                   ENDIF
+     C                   SETON                                        LR
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "FIXALLOC".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["FIXED [FIXED]", "FIXED DEALLOC NULL"]);
+}
+
 #[tokio::test]
 async fn ile_activation_groups_and_signatures() {
     // ILE RPG Reference ("Program termination"): a program that returns
