@@ -4413,32 +4413,38 @@ impl Job<'_> {
             checked = crate::rpg::check::check(src, prog, &m.source);
         }
         if let Err(e) = &compiled {
-            // A message ID raised inside a statement's parse comes after
-            // the statement's "line N: ..." context: the message is that
-            // ID's, on that line.
-            let full = format!("{e:#}");
-            let root = e.root_cause().to_string();
-            let (id, line) = match crate::jobs::message_id(&full) {
-                "" => match crate::jobs::message_id(&root) {
-                    "" => ("", 0),
-                    id => {
-                        let line = full
-                            .strip_prefix("line ")
-                            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
-                            .and_then(|n| n.parse().ok())
-                            .unwrap_or(0);
-                        (id, line)
-                    }
-                },
-                id => (id, 0),
-            };
-            checked.diags.push(crate::rpg::check::Diag {
-                line,
-                id: id.to_string(),
-                sev: 30,
-                text: if line > 0 { root } else { full },
-                at: None,
-            });
+            // An error the parser places on a line with its own severity
+            // (RNF3551 on an OVERLOAD prototype's END-PR) is listed there.
+            if let Some(le) = e.downcast_ref::<crate::rpg::parse::LineError>() {
+                checked.diags.push(le.diag(&m.source));
+            } else {
+                // A message ID raised inside a statement's parse comes after
+                // the statement's "line N: ..." context: the message is that
+                // ID's, on that line.
+                let full = format!("{e:#}");
+                let root = e.root_cause().to_string();
+                let (id, line) = match crate::jobs::message_id(&full) {
+                    "" => match crate::jobs::message_id(&root) {
+                        "" => ("", 0),
+                        id => {
+                            let line = full
+                                .strip_prefix("line ")
+                                .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+                                .and_then(|n| n.parse().ok())
+                                .unwrap_or(0);
+                            (id, line)
+                        }
+                    },
+                    id => (id, 0),
+                };
+                checked.diags.push(crate::rpg::check::Diag {
+                    line,
+                    id: id.to_string(),
+                    sev: 30,
+                    text: if line > 0 { root } else { full },
+                    at: None,
+                });
+            }
         }
         if cmd.def.name == "CRTRPGMOD" {
             checked.diags.extend(module_control_keywords(&m.source));

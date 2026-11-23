@@ -20716,6 +20716,219 @@ dsply %char(%size(ev.var_ccsid));
     assert_eq!(m, ["DSPLY  JOB", "DSPLY  4"], "{m:?}");
 }
 
+/// An OVERLOAD prototype has no END-PR: a standalone field and the
+/// calculations can follow it directly, and an END-PR after it is
+/// RNF3551. Expected values: PUB400, IBM i 7.5, 2026-11-23
+/// (tools/golden/rpg-overload-no-end-pr.txt: n219_overload
+/// "N12.50|Cabc"; n219_endpr, the same source with END-PR, CRTSQLRPGI's
+/// listing: line 8 "end-pr;", then "======>aaaaaa" and "*RNF3551 20 a"
+/// under it, then RNS9308 for severity 20 errors and RNS9310, the
+/// program not created). The program is the captured gn219ov.rpgle
+/// without its comment lines, with `dsply line;` in place of
+/// `say(line);` and without the say procedure, which wrote the line to a
+/// stream file with SQL; with END-PR it is gn219oe.rpgle changed the same
+/// way.
+#[tokio::test]
+async fn an_overload_prototype_has_no_end_pr() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::{rpg, source};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-pr fmt varchar(30) overload(fmtNum : fmtChr);
+dcl-s line varchar(200);
+dcl-s c char(5) inz('abc');
+
+line = fmt(12.5) + '|' + fmt(c);
+dsply line;
+*inlr = *on;
+
+dcl-proc fmtNum;
+  dcl-pi *n varchar(30);
+    n packed(9:2) const;
+  end-pi;
+  return 'N' + %char(n);
+end-proc;
+
+dcl-proc fmtChr;
+  dcl-pi *n varchar(30);
+    s varchar(20) const;
+  end-pi;
+  return 'C' + %trim(s);
+end-proc;
+"#;
+    let call = |name: &'static str, src: String| {
+        let url = url.clone();
+        let lib = lib.clone();
+        async move {
+            rpg::call(
+                &url,
+                vec![lib],
+                "QSECOFR".into(),
+                None,
+                None,
+                None,
+                name.into(),
+                src,
+                vec![],
+            )
+            .await
+        }
+    };
+    let r = call("OVERLD", src.to_string()).await.unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["N12.50|Cabc"]);
+    let with_end = src.replace(
+        "overload(fmtNum : fmtChr);\n",
+        "overload(fmtNum : fmtChr);\nend-pr;\n",
+    );
+    assert!(with_end.contains("end-pr;\ndcl-s line"));
+    let e = match call("OVERLDE", with_end.clone()).await {
+        Err(e) => format!("{e:#}"),
+        Ok(r) => format!("{:?}", r.error),
+    };
+    assert!(e.contains("RNF3551"), "{e}");
+
+    // CRTBNDRPG's listing: the END-PR on line 8 as in the captured
+    // gn219oe.rpgle (four comment lines after **free).
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    let listed = with_end.replacen("**free\n", "**free\n//\n//\n//\n//\n", 1);
+    assert_eq!(listed.lines().nth(7), Some("end-pr;"));
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: "OVERLDE".into(),
+            srctype: "RPGLE".into(),
+            source: listed,
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let e = job
+        .run(&format!("CRTBNDRPG PGM({lib}/OVERLDE) SRCFILE({lib}/QSRC)"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(e.contains("RNS9308"), "{e}");
+    assert!(e.contains("severity 20"), "{e}");
+    assert!(e.contains("RNS9310"), "{e}");
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    let lines: Vec<&str> = listing.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("     8 end-pr;"))
+        .unwrap_or_else(|| panic!("{listing}"));
+    assert_eq!(lines.get(at + 1), Some(&"======>aaaaaa"), "{listing}");
+    assert!(
+        lines
+            .get(at + 2)
+            .is_some_and(|l| l.starts_with("*RNF3551 20 a ")),
+        "{listing}"
+    );
+}
+
+/// END-PR on an OVERLOAD prototype's own line, after OVERLOAD, is
+/// RNF3243, severity 20, and the program is not created. Expected values:
+/// PUB400, IBM i 7.5, 2026-12-19 (tools/golden/rpg-overload-no-end-pr.txt
+/// t9b_crt_ol1, CRTSQLRPGI of gn9ol1.rpgle: line 4 `dcl-pr fmt
+/// varchar(30) overload(fmtNum : fmtChr) end-pr;`, then "======>" and
+/// "aaaaaa" under END-PR, then "*RNF3243 20 a"; RNS9308 for severity 20
+/// errors and RNS9310, the program not created). The captured source is
+/// compiled here with CRTBNDRPG, whose listing is the compiler's alone,
+/// as in an_overload_prototype_has_no_end_pr.
+#[tokio::test]
+async fn end_pr_on_an_overload_prototype_line_is_rnf3243() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    let src = include_str!("../../tools/golden/rpg-overload-no-end-pr/gn9ol1.rpgle");
+    let line4 = "dcl-pr fmt varchar(30) overload(fmtNum : fmtChr) end-pr;";
+    assert_eq!(src.lines().nth(3), Some(line4));
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: "GN9OL1".into(),
+            srctype: "RPGLE".into(),
+            source: src.to_string(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let e = job
+        .run(&format!("CRTBNDRPG PGM({lib}/GN9OL1) SRCFILE({lib}/QSRC)"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(e.contains("RNS9308"), "{e}");
+    assert!(e.contains("severity 20"), "{e}");
+    assert!(e.contains("RNS9310"), "{e}");
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    let lines: Vec<&str> = listing.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(&format!("     4 {line4}")))
+        .unwrap_or_else(|| panic!("{listing}"));
+    // The marker under END-PR: column 56 in the capture, after "======>"
+    // and as many blanks as the line has characters before END-PR (49).
+    let marker = format!("======>{}aaaaaa", " ".repeat(49));
+    assert_eq!(
+        lines.get(at + 1).copied(),
+        Some(marker.as_str()),
+        "{listing}"
+    );
+    assert!(
+        lines
+            .get(at + 2)
+            .is_some_and(|l| l.starts_with("*RNF3243 20 a ")),
+        "{listing}"
+    );
+}
+
 /// ILE RPG Reference, QUALIFIED and LIKE: a qualified data structure's
 /// subfields are known only qualified, so a subfield LIKE(JobUser) names
 /// the standalone field JobUser even when it is itself declared LIKE
