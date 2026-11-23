@@ -15,3 +15,7 @@ t9b_crt_fl3|!system -q "DLTPGM PGM(@LIB@/GN9FL3)"; system "CRTSQLRPGI OBJ(@LIB@/
 t9b_crt_fl4|!system -q "DLTPGM PGM(@LIB@/GN9FL4)"; system "CRTSQLRPGI OBJ(@LIB@/GN9FL4) SRCSTMF('@HOME@/gld/gn9fl4.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 t9b_crt_du2|!system -q "DLTPGM PGM(@LIB@/GN9DU2)"; system "CRTBNDRPG PGM(@LIB@/GN9DU2) SRCSTMF('@HOME@/gld/gn9du2.rpgle')"
 t9b_crt_du3|!system -q "DLTPGM PGM(@LIB@/GN9DU3)"; system "CRTBNDRPG PGM(@LIB@/GN9DU3) SRCSTMF('@HOME@/gld/gn9du3.rpgle')"
+t9b_crt_dc8|!system -q "DLTPGM PGM(@LIB@/GN9DC8)"; system "CRTBNDRPG PGM(@LIB@/GN9DC8) SRCSTMF('@HOME@/gld/gn9dc8.rpgle')"
+t9b_crt_dc9|!system -q "DLTPGM PGM(@LIB@/GN9DC9)"; system "CRTBNDRPG PGM(@LIB@/GN9DC9) SRCSTMF('@HOME@/gld/gn9dc9.rpgle')"
+t9b_crt_dp7|!system -q "DLTPGM PGM(@LIB@/GN9DP7)"; system "CRTBNDRPG PGM(@LIB@/GN9DP7) SRCSTMF('@HOME@/gld/gn9dp7.rpgle')"
+t9b_crt_dp8|!system -q "DLTPGM PGM(@LIB@/GN9DP8)"; system "CRTSQLRPGI OBJ(@LIB@/GN9DP8) SRCSTMF('@HOME@/gld/gn9dp8.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"

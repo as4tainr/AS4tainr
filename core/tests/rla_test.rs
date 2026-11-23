@@ -8675,6 +8675,17 @@ async fn refused_by_the_compiler(name: &str, body: &str, msg: &str) {
 /// listing has every one of `msgs`. Each caller cites the capture of its
 /// source.
 async fn refused_source(name: &str, srctype: &str, src: &str, msgs: &[&str]) {
+    let (e, listing) = compiled_source(name, srctype, src).await;
+    assert!(e.contains("RNS9308"), "{name}: {e}");
+    for msg in msgs {
+        assert!(listing.contains(msg), "{name}: {msg}: {listing}");
+    }
+}
+
+/// CRTBNDRPG (CRTSQLRPGI with OUTPUT(*PRINT) for an SQLRPGLE source) of a
+/// whole source in a new library: the error, empty when the program was
+/// created, and the listing.
+async fn compiled_source(name: &str, srctype: &str, src: &str) -> (String, String) {
     use as4tainr_core::commands::{Environment, Job};
     use as4tainr_core::source;
     let url = db_url().unwrap();
@@ -8723,11 +8734,8 @@ async fn refused_source(name: &str, srctype: &str, src: &str, msgs: &[&str]) {
         .err()
         .map(|e| format!("{e:#}"))
         .unwrap_or_default();
-    assert!(e.contains("RNS9308"), "{name}: {e}");
     let listing = std::mem::take(&mut job.calls.printed).join("\n");
-    for msg in msgs {
-        assert!(listing.contains(msg), "{name}: {msg}: {listing}");
-    }
+    (e, listing)
 }
 
 /// %OCCUR set to a literal past the data structure's OCCURS: RNF7571,
@@ -8986,6 +8994,57 @@ async fn an_expression_nested_past_100_levels_does_not_compile() {
     // tools/golden/rpg-expression-nesting.txt t9_run_n100 (PUB400, IBM i
     // 7.5, 2026-12-19): 1.
     assert_eq!(r.messages, ["1"]);
+}
+
+/// %DATE with no format of a literal or number too short for an *ISO date
+/// does not compile: RNF7510, severity 30, under DATFMT(*MDY). Expected
+/// values: PUB400, IBM i 7.5, 2026-11-16 (tools/golden/date-bifs.txt
+/// n55_crt_dft, CRTSQLRPGI of this source: RNF7510 30 for
+/// `%date('11/17/26')` at listing line 84 and for `%date(m)` of a
+/// packed(6:0) at line 88, two in the message summary; RNF0605 20 for
+/// `%date(*sys)` at line 108; RNS9308).
+#[tokio::test]
+async fn date_of_a_value_too_short_for_iso_does_not_compile() {
+    let _ = require_db!();
+    // With no DATFMT: %DATE('20260131'), %DATE('2026-1-31') and %DATE(n) of
+    // a packed(7:0) are RNF7510 30 and RNS9308; %DATE(n) of a packed(8:0)
+    // compiles (tools/golden/rpg-compile-refusals.txt t9b_crt_dc8,
+    // t9b_crt_dc9, t9b_crt_dp7: RNF7510 30, RNS9308; t9b_crt_dp8: RNS9304;
+    // PUB400, IBM i 7.5, 2026-12-19; these sources, compiled with CRTBNDRPG,
+    // and GN9DP8 with CRTSQLRPGI, as there).
+    for (name, src) in [
+        (
+            "GN9DC8",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dc8.rpgle"),
+        ),
+        (
+            "GN9DC9",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dc9.rpgle"),
+        ),
+        (
+            "GN9DP7",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dp7.rpgle"),
+        ),
+    ] {
+        refused_source(name, "RPGLE", src, &["*RNF7510 30"]).await;
+    }
+    let (e, listing) = compiled_source(
+        "GN9DP8",
+        "SQLRPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9dp8.rpgle"),
+    )
+    .await;
+    assert!(e.is_empty(), "GN9DP8: {e}\n{listing}");
+    assert!(!listing.contains("*RNF7510"), "GN9DP8: {listing}");
+    // The source n55_crt_dft compiled (its comment lines 2-8 reworded).
+    let src = include_str!("../../tools/golden/date-bifs/gn55dft.rpgle");
+    refused_source(
+        "GN55DFT",
+        "SQLRPGLE",
+        src,
+        &["*RNF7510 30      2 ", "*RNF0605 20"],
+    )
+    .await;
 }
 
 #[tokio::test]
