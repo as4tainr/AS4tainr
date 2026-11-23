@@ -1,0 +1,6 @@
+# Captures: an expression nested 100 and 101 levels, and the 100-level one run (two batches: n47_* 2026-11-15, t9_* 2026-12-19).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-expression-nesting.txt -f tools/golden/rpg-expression-nesting
+n47_crt_n100|!system "CRTBNDRPG PGM(@LIB@/GN47N100) SRCSTMF('@HOME@/gld/gn47n100.rpgle')"
+n47_crt_n101|!system "CRTBNDRPG PGM(@LIB@/GN47N101) SRCSTMF('@HOME@/gld/gn47n101.rpgle')"
+t9_crt_n100|!system -q "DLTPGM PGM(@LIB@/GN9N100)"; system "CRTSQLRPGI OBJ(@LIB@/GN9N100) SRCSTMF('@HOME@/gld/gn9n100.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9_run_n100|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN9N100)"; cat gn1.out; rm -f gn1.out
