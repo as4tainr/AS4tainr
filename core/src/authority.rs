@@ -20,6 +20,7 @@
 //! changing its authorities needs *ALL (or being the owner).
 
 use anyhow::{bail, Result};
+use tokio_postgres::types::Type;
 use tokio_postgres::Client;
 
 pub const DDL: &str = r#"
@@ -120,19 +121,45 @@ pub async fn effective(
     name: &str,
     objtype: &str,
 ) -> Result<Aut> {
-    if crate::users::has_special(client, user, "*ALLOBJ").await? {
+    // One statement for the whole order: RPG checks a file's authority at
+    // every WRITE, UPDATE and DELETE, so three round trips there (the
+    // profile, the object, its private authorities) were most of a
+    // record operation's time. The profile's name is found as
+    // `users::get` finds it; the owner and private names compare as given.
+    let profile = user.trim().to_ascii_uppercase();
+    let row = client
+        .query_typed_one(
+            "SELECT EXISTS (SELECT 1 FROM as4tainr.user_profiles
+                             WHERE name = $4 AND '*ALLOBJ' = ANY(special_auth)),
+                    o.owner, o.public_aut,
+                    (SELECT a.aut FROM as4tainr.object_auths a
+                      WHERE a.library = $1 AND a.name = $2 AND a.objtype = $3
+                        AND a.user_name = $5)
+               FROM (SELECT 1) AS one
+               LEFT JOIN as4tainr.objects o
+                 ON o.library = $1 AND o.name = $2 AND o.objtype = $3",
+            &[
+                (&library, Type::TEXT),
+                (&name, Type::TEXT),
+                (&objtype, Type::TEXT),
+                (&profile, Type::TEXT),
+                (&user, Type::TEXT),
+            ],
+        )
+        .await?;
+    if row.get::<_, bool>(0) {
         return Ok(Aut::All);
     }
-    let Some(a) = get(client, library, name, objtype).await? else {
+    let Some(owner) = row.get::<_, Option<String>>(1) else {
         return Ok(Aut::All);
     };
-    if a.owner == user {
+    if owner == user {
         return Ok(Aut::All);
     }
-    if let Some((_, aut)) = a.private.iter().find(|(u, _)| u == user) {
-        return Ok(*aut);
+    if let Some(aut) = row.get::<_, Option<&str>>(3) {
+        return Aut::parse(aut);
     }
-    Ok(a.public)
+    Aut::parse(row.get::<_, &str>(2))
 }
 
 /// Fail with CPF9802 unless the user has at least `need` to the object.
