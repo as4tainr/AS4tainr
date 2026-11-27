@@ -1,0 +1,16 @@
+PGM
+/* The escape message of CHGVAR of a *DEC into a *CHAR  */
+/* variable too short for its text, and its message data.               */
+  DCL VAR(&D) TYPE(*DEC) LEN(7 2) VALUE(-12.5)
+  DCL VAR(&S) TYPE(*CHAR) LEN(4)
+  DCL VAR(&ID) TYPE(*CHAR) LEN(7)
+  DCL VAR(&DTA) TYPE(*CHAR) LEN(64)
+  CHGVAR VAR(&S) VALUE(&D)
+  MONMSG MSGID(CPF0000) EXEC(DO)
+    RCVMSG MSGTYPE(*EXCP) MSGDTA(&DTA) MSGID(&ID)
+    SNDPGMMSG MSG('ID=' *CAT &ID *CAT ' S=[' *CAT &S *CAT ']')
+    GOTO END
+  ENDDO
+  SNDPGMMSG MSG('S=[' *CAT &S *CAT ']')
+END:
+ENDPGM

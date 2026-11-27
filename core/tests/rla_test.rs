@@ -4652,6 +4652,38 @@ ENDPGM";
     );
 }
 
+/// CL: CHGVAR of a *DEC into a *CHAR variable too short for its text is
+/// an escape message a MONMSG catches, the variable unchanged; %CHAR of a
+/// *DEC and an *INT variable is padded. Source: golden captures
+/// tools/golden/inz-reset-cl.txt n234_cl (PUB400, IBM i 7.5, 2026-11-27):
+/// `[-12.50   ][42         ]`, `CHGVAR refused`; and
+/// tools/golden/chgvar-dec-short.txt n235_cl (the same day): the message
+/// is CPF0819 and the variable stays blank.
+#[tokio::test]
+async fn cl_char_of_variables_and_chgvar_into_a_short_character_variable() {
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let pgm = "PGM
+  DCL VAR(&D) TYPE(*DEC) LEN(7 2) VALUE(-12.5)
+  DCL VAR(&I) TYPE(*INT) LEN(4) VALUE(42)
+  DCL VAR(&S) TYPE(*CHAR) LEN(4)
+  DCL VAR(&M) TYPE(*CHAR) LEN(80)
+  CHGVAR VAR(&M) VALUE('[' *CAT %CHAR(&D) *CAT '][' *CAT %CHAR(&I) *CAT ']')
+  SNDPGMMSG MSG(&M)
+  CHGVAR VAR(&S) VALUE(&D)
+  MONMSG MSGID(CPF0000) EXEC(DO)
+    SNDPGMMSG MSG('CHGVAR refused')
+    GOTO END
+  ENDDO
+  SNDPGMMSG MSG('S=[' *CAT &S *CAT ']')
+END:
+ENDPGM";
+    let m = cl_job_run(&client, &url, &lib, &[("CLCHR", pgm)], "CALL CLCHR")
+        .await
+        .unwrap();
+    assert_eq!(m, ["[-12.50   ][42         ]", "CHGVAR refused"]);
+}
+
 /// MONMSG (IBM CL reference): a command-level MONMSG is tried before the
 /// program-level one; generic IDs; an *ESCAPE message ends the program
 /// and the caller can monitor for it; an unmonitored error ends the

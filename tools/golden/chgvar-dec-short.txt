@@ -1,0 +1,5 @@
+# Captures: the escape message of CHGVAR of a *DEC into a *CHAR variable too
+# short for its text (tools/golden/inz-reset-cl.txt n234_cl showed it is refused) (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/chgvar-dec-short.txt -f tools/golden/chgvar-dec-short
+n235_crt_cl|!system -q "DLTPGM PGM(@LIB@/GN235CL)"; system "CRTBNDCL PGM(@LIB@/GN235CL) SRCSTMF('@HOME@/gld/gn235cl.clle')"
+n235_cl|CALL PGM(@LIB@/GN235CL)
