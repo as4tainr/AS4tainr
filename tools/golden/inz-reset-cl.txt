@@ -1,0 +1,15 @@
+# Captures (docs/fidelity-gaps.md rows): RESET after *INZSR, *DATE/UDATE and the
+# job's date format, INZ(*SYS/*JOB/*USER) on local fields, edit codes under DECEDIT(','),
+# CL %CHAR of numbers and CHGVAR of a decimal into a short character variable (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/inz-reset-cl.txt -f tools/golden/inz-reset-cl
+n234_job|!system "DSPJOB OPTION(*DFNA)" | grep -iE "date format|date separator|decimal format|time separator"
+n234_crt_rst|!system -q "DLTPGM PGM(@LIB@/GN234RST)"; system "CRTSQLRPGI OBJ(@LIB@/GN234RST) SRCSTMF('@HOME@/gld/gn234rst.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n234_rst|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN234RST)"; cat gn1.out; rm -f gn1.out
+n234_crt_dat|!system -q "DLTPGM PGM(@LIB@/GN234DAT)"; system "CRTSQLRPGI OBJ(@LIB@/GN234DAT) SRCSTMF('@HOME@/gld/gn234dat.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n234_dat|!cd @HOME@/gld && rm -f gn1.out && date && system "CALL PGM(@LIB@/GN234DAT)"; cat gn1.out; rm -f gn1.out
+n234_crt_cl|!system -q "DLTPGM PGM(@LIB@/GN234CL)"; system "CRTBNDCL PGM(@LIB@/GN234CL) SRCSTMF('@HOME@/gld/gn234cl.clle')"
+n234_cl|CALL PGM(@LIB@/GN234CL)
+# The first run (2026-11-27) had %CHAR(&D * 2) in gn234cl.clle: CPD0058 (%CHAR takes one
+# argument), kept as target/ibmi/golden/n234_crt_cl_expr.txt; and `reset *all;` with no name in
+# gn234rst.rpgle: RNF0637. Both removed for the second run.
+# The second run had `reset *all d;` (RNF5393: *ALL only for a multiple-occurrence structure or table); the third run uses `reset d;`.

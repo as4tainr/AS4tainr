@@ -1,0 +1,19 @@
+PGM
+/* docs/fidelity-gaps.md ("CL %CHAR of numbers", "CL decimal to  */
+/* character"): %CHAR of expressions and of fields, and CHGVAR of a     */
+/* decimal into a character variable too short for it.                  */
+  DCL VAR(&D) TYPE(*DEC) LEN(7 2) VALUE(-12.5)
+  DCL VAR(&I) TYPE(*INT) LEN(4) VALUE(42)
+  DCL VAR(&S) TYPE(*CHAR) LEN(4)
+  DCL VAR(&M) TYPE(*CHAR) LEN(80)
+  CHGVAR VAR(&M) VALUE('[' *CAT %CHAR(&D) *CAT '][' *CAT %CHAR(&I) *CAT +
+           ']')
+  SNDPGMMSG MSG(&M)
+  CHGVAR VAR(&S) VALUE(&D)
+  MONMSG MSGID(CPF0000) EXEC(DO)
+    SNDPGMMSG MSG('CHGVAR refused')
+    GOTO END
+  ENDDO
+  SNDPGMMSG MSG('S=[' *CAT &S *CAT ']')
+END:
+ENDPGM
