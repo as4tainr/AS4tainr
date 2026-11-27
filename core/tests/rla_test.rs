@@ -9365,6 +9365,48 @@ async fn a_search_argument_of_another_length_than_the_key_does_not_compile() {
     }
 }
 
+/// RNF7078 for SETGT, READE, READPE and DELETE too: a one-value search
+/// argument of another length than the first key field does not compile.
+/// Source: golden captures tools/golden/rpg-key-length-more-ops.txt
+/// n230_crt_kset, n230_crt_krde, n230_crt_krpe and n230_crt_kdel (PUB400,
+/// IBM i 7.5, 2026-11-27; this file and these sources): `setgt 1`,
+/// `reade 1`, `readpe 1` and `delete 1` of GN58PF, keyed on ORD zoned 3,0,
+/// each end in RNF7078 (severity 30) and RNS9308.
+#[tokio::test]
+async fn key_length_of_setgt_reade_readpe_and_delete() {
+    let _ = require_db!();
+    const GN58PF: &str =
+        "     A* A keyed physical file: a zoned and a packed key field.\n     A                                      UNIQUE\n     A          R GN58FMT\n     A            ORD            3S 0\n     A            LIN            3P 0\n     A            NAME          10A\n     A            AMT            7P 2\n     A            HX             2H\n     A          K ORD\n     A          K LIN\n";
+    // (entry ID, program, source)
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "n230_crt_kset",
+            "GN230KSET",
+            "**FREE\n// RNF7078 for SETGT with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nsetgt 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_krde",
+            "GN230KRDE",
+            "**FREE\n// RNF7078 for READE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nreade 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_krpe",
+            "GN230KRPE",
+            "**FREE\n// RNF7078 for READPE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nreadpe 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_kdel",
+            "GN230KDEL",
+            "**FREE\n// RNF7078 for DELETE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\ndelete 1 GN58PF;\n*inlr = *on;\n",
+        ),
+    ];
+    for (id, name, src) in cases {
+        let (e, listing) = compiled_with_files(name, src, &[("GN58PF", GN58PF)]).await;
+        assert!(e.contains("RNS9308"), "{id}: {e}");
+        assert!(listing.contains("*RNF7078 30"), "{id}: {listing}");
+    }
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":

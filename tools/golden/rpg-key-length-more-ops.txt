@@ -1,0 +1,9 @@
+# Captures: search arguments of SETGT, READE, READPE and DELETE, and a KLIST field, of another key length (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-key-length-more-ops.txt -f tools/golden/rpg-key-length-more-ops
+n230_src|!system -q "DLTF FILE(@LIB@/GN58PF)"; system -q "CRTSRCPF FILE(@LIB@/GN58SRC) RCDLEN(92)"; system -q "ADDPFM FILE(@LIB@/GN58SRC) MBR(GN58PF) SRCTYPE(PF)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn58pf.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN58SRC.FILE/GN58PF.MBR') MBROPT(*REPLACE)"
+n230_crtpf|!system -s "CRTPF FILE(@LIB@/GN58PF) SRCFILE(@LIB@/GN58SRC)"
+n230_crt_kset|!system -q "DLTPGM PGM(@LIB@/GN230KSET)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KSET) SRCSTMF('@HOME@/gld/gn230kset.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n230_crt_krde|!system -q "DLTPGM PGM(@LIB@/GN230KRDE)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KRDE) SRCSTMF('@HOME@/gld/gn230krde.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n230_crt_krpe|!system -q "DLTPGM PGM(@LIB@/GN230KRPE)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KRPE) SRCSTMF('@HOME@/gld/gn230krpe.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n230_crt_kdel|!system -q "DLTPGM PGM(@LIB@/GN230KDEL)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KDEL) SRCSTMF('@HOME@/gld/gn230kdel.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n230_crt_kls|!system -q "DLTPGM PGM(@LIB@/GN230KLS)"; system "CRTBNDRPG PGM(@LIB@/GN230KLS) SRCSTMF('@HOME@/gld/gn230kls.rpgle')"
