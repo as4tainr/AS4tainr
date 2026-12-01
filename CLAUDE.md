@@ -32,6 +32,7 @@ An IBM i-compatible runtime for containers. It reimplements IBM i interfaces (ob
 | `core/src/sqlcat.rs` | Catalog views SYSSEQUENCES, SYSCST, SYSKEYCST, SYSCHKCST, SYSREFCST, SYSTRIGGERS and services JOB_INFO, OUTPUT_QUEUE_ENTRIES(_BASIC), OBJECT_PRIVILEGES (made with the services) |
 | `core/src/sqlfn.rs` | Db2 scalar functions PostgreSQL lacks or does differently: CHAR of numbers, dates and times, DIGITS, TIMESTAMP of a Db2 timestamp string, VARCHAR_FORMAT, LOCATE, TRANSLATE, STRIP, DATE, VARCHAR, HEX of numbers, ADD_MONTHS, MONTHS_BETWEEN, TIMESTAMPDIFF... (`as4tainr_svc` functions made with the services; `sql.rs` rewrites the calls, `function_position` tells a function from a data type) |
 | `core/src/sql.rs` | SQL in the DB2 for i dialect: translation to PostgreSQL, run on a separate connection as the restricted `as4tainr_sql` login |
+| `core/src/catcache.rs` | What an SQL session keeps of its statements' catalog queries: kept while the catalog generation (`as4tainr.catalog_generation`, moved by triggers on the catalog tables the queries read, `COVERED`) does not change; `AS4TAINR_SQL_CATALOG_CACHE=off` turns it off |
 | `core/src/runtime.rs` | What a running program shares with its job: database sessions (`connect_db`, `job_session`: application name and record wait), the display channel (`DisplayRequest`) |
 | `core/src/dspf.rs` | DDS display files: parser, drawing a record on a 5250 screen, input validation, response indicators |
 | `core/src/workstn.rs` | A program's display state: records on the screen (OVERLAY), subfiles (WRITE/READC/CHAIN/UPDATE), one EXFMT's interaction and paging |
@@ -136,5 +137,6 @@ python3 tools/e2e_5250_web.py tools/e2e_5250.py 127.0.0.1:2323   # the same test
 - Every SQL search path ends with the schema `as4tainr_cast` (`sql::search_path`/`joined_path`): its operators and MOD functions give Db2's implicit string-to-number casts. Build any new search path with those helpers, and leave the schema out of what a user is shown as the library list.
 - `AS4TAINR_DEBUG_STACK=1` prints the call stack entries each time a program calls QWVRCSTK (CL programs, RPG procedures, QCMDEXC, QCATRS under a validity checker).
 - SQL sessions know the job's key (`as4tainr.job_key`: the job, or `PID<n>` with no job) besides `as4tainr.job`; services that read what the process keeps per job (environment variables) use it.
+- An SQL session keeps its statements' catalog queries while the catalog does not change (`catcache.rs`). A new catalog table that such a query reads goes in `catcache::COVERED`, or the query is not kept. `AS4TAINR_SQL_CATALOG_CACHE=off` turns this off (`on` is the default; any other value is an error).
 - `AS4TAINR_QSH=1` lets QSH/STRQSH run commands with /bin/sh in the container (off by default: the shell is outside as4tainr's authorities).
 - Commits are signed off (`git commit -s`). Commit messages describe the IBM i behavior implemented.
