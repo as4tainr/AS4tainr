@@ -29775,4 +29775,38 @@ async fn host_servers_sign_on_and_database_attributes() {
     let r = exchange(&mut s, roi(&lib, 0xF1, 0xE000_0000)).await;
     assert_eq!(class_rc(&r), (0, 0));
     assert_eq!(u32_at(&find(&r, 0x380C), 4), 3, "three fields");
+    // Retrieve file information (function 0x1804; JTOpen
+    // AS400JDBCDatabaseMetaData getTables): library CP 0x3801, file CP
+    // 0x3802, the bitmap CP 0x3821 (0xB4000000: library, file, table type,
+    // text, the four columns getTables reads in that order); IBM i Access
+    // Client Solutions' upload asks for one file with 0x08000000
+    // (AS4TAINR_HOSTDB_TRACE 2026-12-01).
+    let file_roi = |file: &str, bits: u32| {
+        let name = |n: &str| {
+            let mut d = 37u16.to_be_bytes().to_vec();
+            d.extend((n.len() as u16).to_be_bytes());
+            d.extend(as4tainr_core::hostsrv::ebcdic(n, n.len()));
+            d
+        };
+        let mut p = cp(0x3801, &name(&lib));
+        p.extend(cp(0x3802, &name(file)));
+        p.extend(cp(0x3821, &bits.to_be_bytes()));
+        ds(&p, 0xE006, 0x1804, &tmpl(0x8C00_0000))
+    };
+    let r = exchange(&mut s, file_roi("CUSTMAST", 0xB400_0000)).await;
+    assert_eq!(class_rc(&r), (0, 0));
+    assert_eq!(u32_at(&find(&r, 0x380C), 4), 4, "four fields");
+    let d = find(&r, 0x380E);
+    assert_eq!(u32_at(&d, 4), 1, "one file");
+    let e = |t: &str| as4tainr_core::hostsrv::ebcdic(t, t.len());
+    assert!(
+        d.windows(8)
+            .any(|w| w == &e("CUSTMAST")[..] || w == b"CUSTMAST"),
+        "its name"
+    );
+    let r = exchange(&mut s, file_roi("CUSTMAST", 0x0800_0000)).await;
+    assert_eq!(class_rc(&r), (0, 0));
+    assert_eq!(u32_at(&find(&r, 0x380E), 4), 1, "the file is there");
+    let r = exchange(&mut s, file_roi("NOSUCHFILE", 0x0800_0000)).await;
+    assert_eq!(u32_at(&find(&r, 0x380E), 4), 0, "no such file");
 }

@@ -96,6 +96,14 @@ library with its name, and an empty column for each other bit of the
 information bitmap the client asks for (they are not documented). JDBC's `getSchemas` with `metadata source=0` uses
 it, and so does ACS Data Transfer's library browser.
 
+Retrieve file information (function 0x1804) lists the tables, views and
+files of a library (`*LIBL`, `*USRLIBL`, a name or pattern) whose name
+matches, one row per file with a column for each bit of its bitmap (CP
+0x3821): the library, remarks, file name, table type (T or V) and text
+for the bits JTOpen's `getTables` reads them by, an empty column for the
+others. JDBC's `getTables` with `metadata source=0` uses it, and ACS
+Data Transfer's upload checks the target file with it.
+
 ### Database metadata
 
 At V7R5 the JDBC driver answers `DatabaseMetaData` by calling the

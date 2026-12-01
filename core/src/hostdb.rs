@@ -199,6 +199,10 @@ pub async fn serve(url: &str, mut sock: TcpStream) -> Result<()> {
                 let srv = sql.as_mut().expect("signed on");
                 library_info(srv, &ds, Dt::of(&attrs)).await
             }
+            0x1804 if ds.server_id() == 0xE006 => {
+                let srv = sql.as_mut().expect("signed on");
+                file_info(srv, &ds, Dt::of(&attrs)).await
+            }
             _ => db_reply(&ds, 0, 0, &[]),
         };
         trace(&Ds(out.clone()), "out");
@@ -679,6 +683,103 @@ async fn library_info(srv: &mut crate::mapepire::Server<'_>, ds: &Ds, dt: Dt) ->
             if pattern { "LIKE" } else { "=" }
         ),
     };
+    let mut c = match run(srv, &sql, dt, false).await {
+        Ok(Ran::Rows(c)) => c,
+        Ok(_) => return db_reply(ds, 0, 0, &[]),
+        Err(e) => return fail(ds, e, &mut None),
+    };
+    let ors = ds.u32(20);
+    let mut p = Vec::new();
+    if ors & ORS_DATA_FORMAT != 0 {
+        p.extend(format(0x380C, &c.cols));
+    }
+    if ors & ORS_RESULT_DATA != 0 {
+        p.extend(result_data(&mut c).0);
+    }
+    db_reply(ds, 0, 0, &p)
+}
+
+/// Retrieve file information (catalog server 0xE006, function 0x1804;
+/// JTOpen DBReturnObjectInformationRequestDS and
+/// AS400JDBCDatabaseMetaData getTables, getTablePrivileges): the library
+/// (CP 0x3801) and file (0x3802) names, each a pattern when its indicator
+/// (0x3816, 0x3817) is 0xF1, long (0xF0) or system names (CP 0x382A),
+/// and a bitmap of what to return (CP 0x3821). One row per table, view or
+/// physical or logical file with a column for each bit set, in the
+/// bitmap's order, as JTOpen reads them: the library for the first bit,
+/// remarks for the second, the file name for the third, the table type
+/// (T table, V view: the codes JTOpen's JDTableTypeFieldMap reads) for
+/// the fourth, the text for the sixth; empty
+/// text for the others, whose meaning is not documented (IBM i Access
+/// Client Solutions' upload asks for the fifth alone, fidelity-gaps).
+async fn file_info(srv: &mut crate::mapepire::Server<'_>, ds: &Ds, dt: Dt) -> Vec<u8> {
+    let mut lib = String::from("*USRLIBL");
+    let mut file = String::from("%");
+    let mut lib_pattern = false;
+    let mut file_pattern = true;
+    let mut long = true;
+    let mut bitmap = 0x8000_0000u32;
+    let name = |d: &[u8]| {
+        decode(u16::from_be_bytes([d[0], d[1]]), &d[4..])
+            .trim()
+            .to_string()
+    };
+    for (cp, d) in ds.params(40) {
+        match cp {
+            0x3801 if d.len() >= 4 => lib = name(d).to_ascii_uppercase(),
+            0x3802 if d.len() >= 4 => {
+                file = name(d);
+                file_pattern = false;
+            }
+            0x3816 => lib_pattern = d.first() == Some(&0xF1),
+            0x3817 => file_pattern = d.first() == Some(&0xF1),
+            0x382A => long = d.first() != Some(&0xF1),
+            0x3821 if d.len() >= 4 => bitmap = u32::from_be_bytes([d[0], d[1], d[2], d[3]]),
+            _ => {}
+        }
+    }
+    let q = |v: &str| v.replace('\'', "''");
+    let name_col = if long {
+        "TABLE_NAME"
+    } else {
+        "SYSTEM_TABLE_NAME"
+    };
+    let mut columns = Vec::new();
+    for bit in 0..32 {
+        if bitmap & (0x8000_0000 >> bit) == 0 {
+            continue;
+        }
+        columns.push(match bit {
+            0 => "CAST(SYSTEM_TABLE_SCHEMA AS CHAR(10)) AS LIBRARY_NAME".to_string(),
+            1 => "CAST(COALESCE(LONG_COMMENT, '') AS VARCHAR(2000)) AS REMARKS".into(),
+            2 => format!("CAST({name_col} AS VARCHAR(128)) AS FILE_NAME"),
+            3 => "CAST(CASE TABLE_TYPE WHEN 'V' THEN 'V' WHEN 'A' THEN 'A' ELSE 'T' END AS CHAR(1)) AS TABLE_TYPE".into(),
+            5 => "CAST(COALESCE(TABLE_TEXT, '') AS VARCHAR(50)) AS FILE_TEXT".into(),
+            b => format!("CAST('' AS VARCHAR(50)) AS INFO{}", b + 1),
+        });
+    }
+    if columns.is_empty() {
+        columns.push(format!("CAST({name_col} AS VARCHAR(128)) AS FILE_NAME"));
+    }
+    let libs = match lib.as_str() {
+        "*LIBL" => "SYSTEM_TABLE_SCHEMA IN (SELECT SYSTEM_SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO)".to_string(),
+        "*USRLIBL" => "SYSTEM_TABLE_SCHEMA IN (SELECT SYSTEM_SCHEMA_NAME FROM QSYS2.LIBRARY_LIST_INFO WHERE TYPE IN ('USER', 'CURRENT'))".to_string(),
+        l => format!(
+            "RTRIM(SYSTEM_TABLE_SCHEMA) {} '{}'",
+            if lib_pattern { "LIKE" } else { "=" },
+            q(l)
+        ),
+    };
+    let files = format!(
+        "RTRIM({name_col}) {} '{}'",
+        if file_pattern { "LIKE" } else { "=" },
+        q(&file)
+    );
+    let sql = format!(
+        "SELECT {} FROM QSYS2.SYSTABLES WHERE {libs} AND {files}
+          ORDER BY TABLE_TYPE, SYSTEM_TABLE_SCHEMA, {name_col}",
+        columns.join(", ")
+    );
     let mut c = match run(srv, &sql, dt, false).await {
         Ok(Ran::Rows(c)) => c,
         Ok(_) => return db_reply(ds, 0, 0, &[]),
