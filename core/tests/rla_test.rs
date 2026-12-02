@@ -4193,6 +4193,146 @@ async fn object_authority() {
     users::delete(&client, &bob).await.unwrap();
 }
 
+/// A database file's authority is checked when the file is opened, not at
+/// each operation (IBM Docs, "Security reference", IBM i 7.4: authority
+/// to a database file is checked at open). PUB400 (IBM i 7.5, 2026-12-02,
+/// tools/golden/native237.txt): a job whose only authority to a file it
+/// has open is removed writes its next record (n237_b_end, "w2 ok"); a new
+/// open after that fails, not authorized (n237_b_ctl2, status 1217).
+#[tokio::test(flavor = "multi_thread")]
+async fn file_authority_is_checked_at_open() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::{jobs, users};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let user = format!("O{}", &lib[1..]);
+    let _ = users::delete(&client, &user).await;
+    users::create(
+        &client,
+        users::NewProfile {
+            name: user.clone(),
+            password: users::NewPassword::None,
+            expired: false,
+            enabled: true,
+            usrcls: "*USER".into(),
+            special: vec![],
+            curlib: "*CRTDFT".into(),
+            text: String::new(),
+            inlpgm: users::DEFAULT_INLPGM.into(),
+            inlmnu: users::DEFAULT_INLMNU.into(),
+        },
+    )
+    .await
+    .unwrap();
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut sec = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    for c in [
+        format!("GRTOBJAUT {lib}/CUSTMAST *FILE USER(*PUBLIC) AUT(*EXCLUDE) REPLACE(*YES)"),
+        format!("GRTOBJAUT {lib}/CUSTMAST *FILE USER({user}) AUT(*CHANGE)"),
+        format!("CRTDTAQ DTAQ({lib}/GOQ) MAXLEN(10)"),
+        format!("GRTOBJAUT {lib}/GOQ *DTAQ USER({user}) AUT(*ALL)"),
+    ] {
+        sec.run(&c).await.unwrap();
+    }
+    let id = jobs::start_interactive(
+        &client,
+        "AUTOPEN",
+        &user,
+        Some(&lib),
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
+    // The program writes a record, waits for an entry on GOQ (sent once
+    // its authority is gone), then writes another.
+    let src = format!(
+        "**FREE
+dcl-f custmast usage(*update:*output) keyed;
+dcl-pr qrcvdtaq extpgm('QRCVDTAQ');
+  q char(10) const;
+  l char(10) const;
+  len packed(5:0);
+  d char(10);
+  w packed(5:0) const;
+end-pr;
+dcl-s len packed(5:0);
+dcl-s d char(10);
+cusno = 81;
+write custrec;
+qrcvdtaq('GOQ' : '{lib}' : len : d : -1);
+cusno = 82;
+write custrec;
+*inlr = *on;
+"
+    );
+    let job = Some(id.to_string());
+    let call = {
+        let (url, lib, user, src, job) = (
+            url.clone(),
+            lib.clone(),
+            user.clone(),
+            src.clone(),
+            job.clone(),
+        );
+        tokio::spawn(async move { run_rpg(&url, &lib, &user, "OPENW", &src, None, job).await })
+    };
+    let count = |n: i32| {
+        let (client, lib) = (&client, &lib);
+        async move {
+            client
+                .query_one(
+                    &format!(
+                        "SELECT count(*)::int FROM {}.custmast WHERE cusno = $1::int",
+                        catalog::ident(lib)
+                    ),
+                    &[&n],
+                )
+                .await
+                .unwrap()
+                .get::<_, i32>(0)
+        }
+    };
+    let mut waited = 0;
+    while count(81).await == 0 {
+        assert!(waited < 600, "the first record was never written");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    sec.run(&format!(
+        "RVKOBJAUT {lib}/CUSTMAST *FILE USER({user}) AUT(*ALL)"
+    ))
+    .await
+    .unwrap();
+    sec.run(&format!("CALL QSNDDTAQ PARM('GOQ' '{lib}' 2 'GO')"))
+        .await
+        .unwrap();
+    let r = call.await.unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(count(82).await, 1);
+    // A new open is refused.
+    let r = run_rpg(&url, &lib, &user, "OPENW", &src, None, job.clone()).await;
+    assert!(
+        r.error
+            .as_ref()
+            .is_some_and(|e| format!("{e:#}").contains("CPF9802")),
+        "{:?}",
+        r.error
+    );
+    jobs::end(&client, &id, true).await.unwrap();
+    users::delete(&client, &user).await.unwrap();
+}
+
 /// Menus and the user profile's initial program and menu. Expected values
 /// from IBM's CL reference: CRTUSRPRF INLPGM defaults to *NONE and INLMNU
 /// to MAIN; GO needs *USE authority to the menu; CRTMNU PGM(*MENU) is a
