@@ -19,9 +19,33 @@
 
 use anyhow::{bail, Result};
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use tokio_postgres::Client;
+
+/// The reply to a statement sent and not read yet.
+type Reply = Pin<Box<dyn Future<Output = Result<(), tokio_postgres::Error>> + Send>>;
+
+/// A savepoint sent by `Definition::savepoint` whose reply has not been
+/// read yet.
+pub struct Savepoint {
+    reply: Option<Reply>,
+    done: Option<Result<(), tokio_postgres::Error>>,
+}
+
+impl Savepoint {
+    /// The savepoint's reply: its error, if the server refused it.
+    pub async fn reply(self) -> Result<()> {
+        match (self.done, self.reply) {
+            (Some(r), _) => Ok(r?),
+            (None, Some(f)) => Ok(f.await?),
+            (None, None) => Ok(()),
+        }
+    }
+}
 
 /// The activation group of the job-level definition.
 pub const JOB_SCOPE: &str = "*JOB";
@@ -103,6 +127,31 @@ impl Definition {
                 .await?;
         }
         Ok(())
+    }
+
+    /// A file operation's savepoint (`SAVEPOINT as4tainr_rla`), so that
+    /// an operation that fails takes back only its own changes. The
+    /// request is sent here, ahead of the operation's own statements on
+    /// the same session, and its reply is read at the operation's end
+    /// (`Savepoint::reply`): the server runs the same statements in the
+    /// same order, without a round trip of their own for the savepoint.
+    pub async fn savepoint(self: &Arc<Self>) -> Savepoint {
+        let d = Arc::clone(self);
+        let mut reply: Reply =
+            Box::pin(async move { d.client.batch_execute("SAVEPOINT as4tainr_rla").await });
+        // The first poll queues the request on the session's connection
+        // (requests go to the server in the order they are queued); the
+        // reply, at most two messages, waits in its channel until read.
+        match std::future::poll_fn(|cx| Poll::Ready(reply.as_mut().poll(cx))).await {
+            Poll::Ready(r) => Savepoint {
+                reply: None,
+                done: Some(r),
+            },
+            Poll::Pending => Savepoint {
+                reply: Some(reply),
+                done: None,
+            },
+        }
     }
 
     /// A change made under the definition.

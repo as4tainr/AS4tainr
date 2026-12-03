@@ -562,19 +562,15 @@ impl<'a> Machine<'a> {
         self.files[i].status.error = false;
         // A file under commitment control: the operation runs in a
         // savepoint of the unit of work, so that one that fails takes
-        // back only its own changes.
+        // back only its own changes. The savepoint goes to the server
+        // ahead of the operation's statements, in their round trip; its
+        // reply is read here at the end.
         let cmt = self.files[i].cmt.clone();
-        if let Some(d) = &cmt {
-            self.block(async {
-                d.client
-                    .batch_execute("SAVEPOINT as4tainr_rla")
-                    .await
-                    .map_err(anyhow::Error::from)
-            })?;
-        }
+        let savepoint = cmt.as_ref().map(|d| self.block(d.savepoint()));
         let r = self.file_op_inner(op, file, key, ext, ind);
-        if let Some(d) = &cmt {
+        if let (Some(d), Some(savepoint)) = (&cmt, savepoint) {
             self.block(async {
+                savepoint.reply().await?;
                 if d.client
                     .batch_execute("RELEASE SAVEPOINT as4tainr_rla")
                     .await
