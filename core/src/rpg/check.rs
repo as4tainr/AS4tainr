@@ -14,8 +14,17 @@
 //!   result of a file operation (RNF7260), and the record format is then
 //!   not used (RNF7066, 00) (PUB400 2026-10-28, tools/golden/verify12.txt
 //!   n12_rpgp, n12_rpgx, n12_rpgj: `dcl-ds outr likerec(OUTR: *output)`);
+//! - RNF5346 (30): EVAL or CLEAR changes a CONST parameter (the name, an
+//!   element, a subfield or %SUBST of it), and RNF7542 (30): a
+//!   CONST parameter is passed to a parameter the callee can change
+//!   (PUB400 2026-11-12);
+//! - RNF0362, RNF0364 and RNF0365 (20): %SUBST of a character field
+//!   with a constant start of 0 or less, a start past its declared
+//!   length, or a length past its end (PUB400 2026-11-12, 2026-11-13);
 //! - RNF7016 (20): DSPLY of a character field longer than 52 bytes
 //!   (PUB400 2026-10-30, tools/golden/verify26.txt s26_dsply60);
+//! - RNF7547 (30): a float field as an operand of MOVE or MOVEL (PUB400
+//!   2026-11-12);
 //! - RNF2121 (30) and RNF2109 (40): an externally described file whose
 //!   record format has the file's name, without RENAME (PUB400
 //!   2026-11-05, tools/golden/verify47.txt p47_crtr).
@@ -118,6 +127,9 @@ impl Walker<'_> {
                 for a in args.iter().flatten() {
                     bad |= self.expr(line, a);
                 }
+                if let (Some(args), [callee]) = (args, parts.as_slice()) {
+                    self.const_arguments(line, callee, args);
+                }
             }
             Expr::Path { parts, idx, args } => {
                 for i in idx.iter().flatten() {
@@ -136,6 +148,9 @@ impl Walker<'_> {
                 for a in args {
                     bad |= self.expr(line, a);
                 }
+                if b.eq_ignore_ascii_case("SUBST") {
+                    self.subst_constants(line, args);
+                }
             }
             Expr::Unary(_, x) => bad |= self.expr(line, x),
             Expr::Bin(_, a, b) => {
@@ -145,6 +160,139 @@ impl Walker<'_> {
             _ => {}
         }
         bad
+    }
+
+    /// Whether a value is a CONST parameter of the procedure being
+    /// checked.
+    fn const_param(&self, e: &Expr) -> bool {
+        let (Some(p), Expr::Name { parts, args: None }) = (self.proc, e) else {
+            return false;
+        };
+        let [name] = parts.as_slice() else {
+            return false;
+        };
+        p.params
+            .iter()
+            .any(|x| x.konst && x.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether an assignment's target changes a CONST parameter of the
+    /// procedure being checked: the parameter, an element of it, a
+    /// subfield of it (LIKEDS), or %SUBST of one of those (PUB400
+    /// 2026-11-13, IBM i 7.5: RNF5346 for `%subst(p:1:1) = 'x'`,
+    /// `p.a = 'x'` and `p(1) = 3`).
+    fn changes_const(&self, e: &Expr) -> bool {
+        let Some(p) = self.proc else {
+            return false;
+        };
+        match e {
+            Expr::Name { parts, .. } | Expr::Path { parts, .. } => parts.first().is_some_and(|n| {
+                p.params
+                    .iter()
+                    .any(|x| x.konst && x.name.eq_ignore_ascii_case(n))
+            }),
+            Expr::Bif(b, args) if b.eq_ignore_ascii_case("SUBST") => {
+                args.first().is_some_and(|a| self.changes_const(a))
+            }
+            _ => false,
+        }
+    }
+
+    fn const_changed(&mut self, line: usize) {
+        self.out.diags.push(Diag {
+            line,
+            id: "RNF5346".into(),
+            sev: 30,
+            text: "A CONST parameter cannot be changed.".into(),
+            at: None,
+        });
+    }
+
+    /// A call's arguments: a CONST parameter passed to a parameter that is
+    /// neither CONST nor VALUE, which the callee could change, is RNF7542,
+    /// severity 30 (PUB400 2026-11-12, IBM i 7.5: `b(p)` with `p` CONST
+    /// and `b`'s parameter by reference).
+    fn const_arguments(&mut self, line: usize, callee: &str, args: &[Expr]) {
+        let up = callee.to_ascii_uppercase();
+        let params = match (self.prog.procs.get(&up), self.prog.protos.get(&up)) {
+            (Some(p), _) => &p.params,
+            (None, Some(p)) => &p.params,
+            (None, None) => return,
+        };
+        let changing = args
+            .iter()
+            .zip(params.iter())
+            .any(|(a, p)| !p.konst && !p.by_value && self.const_param(a));
+        if changing {
+            self.out.diags.push(Diag {
+                line,
+                id: "RNF7542".into(),
+                sev: 30,
+                text: "A CONST parameter is passed to a parameter that can change it.".into(),
+                at: None,
+            });
+        }
+    }
+
+    /// %SUBST of a character field with a constant start (and length): a
+    /// literal or a named constant. A start of 0 or less is RNF0362; a
+    /// start past the field's declared length is RNF0364; a length past
+    /// its end is RNF0365; all severity 20 (PUB400, IBM i 7.5: start 11
+    /// and 12 of a 10-character field, start 9 with length 5, 2026-11-12;
+    /// start 0, a named constant 11, start 11 of a VARCHAR(10),
+    /// 2026-11-13).
+    fn subst_constants(&mut self, line: usize, args: &[Expr]) {
+        let len = match args.first() {
+            Some(Expr::Name { parts, args: None }) => match self.sym(&parts.join(".")) {
+                Some(Sym::Var(v)) if v.dim == 0 => match v.dtype {
+                    DType::Char(n) | DType::Varchar(n) => i128::from(n),
+                    _ => return,
+                },
+                _ => return,
+            },
+            _ => return,
+        };
+        let constant = |e: Option<&Expr>| match e {
+            Some(Expr::Num(d)) => d.to_i128().ok(),
+            Some(Expr::Name { parts, args: None }) => match self.sym(&parts.join(".")) {
+                Some(Sym::Const(super::data::Value::Num(d))) => d.to_i128().ok(),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(start) = constant(args.get(1)) else {
+            return;
+        };
+        let diag = if start < 1 {
+            Some((
+                "RNF0362",
+                format!("The %SUBST start {start} is not a position in the string."),
+            ))
+        } else if start > len {
+            Some((
+                "RNF0364",
+                format!("The %SUBST start {start} is past the end of the string ({len})."),
+            ))
+        } else {
+            match constant(args.get(2)) {
+                Some(n) if n >= 0 && start - 1 + n > len => Some((
+                    "RNF0365",
+                    format!(
+                        "The %SUBST length {n} from start {start} goes past the end of the string ({len})."
+                    ),
+                )),
+                _ => None,
+            }
+        };
+        if let Some((id, text)) = diag {
+            self.out.diags.push(Diag {
+                line,
+                id: id.into(),
+                sev: 20,
+                text,
+                at: None,
+            });
+        }
     }
 
     fn undefined(&mut self, line: usize, name: &str) {
@@ -239,6 +387,12 @@ impl Walker<'_> {
                     });
                 }
                 self.value(l, value);
+                // A CONST parameter cannot be changed: RNF5346, severity
+                // 30 (ILE RPG Reference, CONST; PUB400 2026-11-12, IBM i
+                // 7.5: `p = 7;` in the procedure).
+                if self.changes_const(target) {
+                    self.const_changed(l);
+                }
                 if let (Some(t), Some(v)) = (self.class_of(target), self.class_of(value)) {
                     if t != v {
                         self.out.diags.push(Diag {
@@ -308,11 +462,37 @@ impl Walker<'_> {
                     self.expr(l, r);
                 }
             }
+            // CLEAR of a CONST parameter: RNF5346 (PUB400 2026-11-13, IBM
+            // i 7.5: `clear p;`).
+            Stmt::Clear(target) if self.changes_const(target) => self.const_changed(l),
             Stmt::Comp { f1, f2, .. } => {
                 self.value(l, f1);
                 self.value(l, f2);
             }
+            // A float field as factor 2 or result of MOVE or MOVEL is
+            // RNF7547, severity 30 (PUB400 2026-11-12, IBM i 7.5: a fixed
+            // form MOVE of an 8F field into a character field).
+            Stmt::Move { from, to, .. } if self.is_float(from) || self.is_float(to) => {
+                self.out.diags.push(Diag {
+                    line: l,
+                    id: "RNF7547".into(),
+                    sev: 30,
+                    text: "MOVE and MOVEL do not take a float field.".into(),
+                    at: None,
+                });
+            }
             _ => {}
+        }
+    }
+
+    /// Whether a value is a float field (or an element of a float array).
+    fn is_float(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Name { parts, .. } => matches!(
+                self.sym(&parts.join(".")),
+                Some(Sym::Var(v)) if matches!(v.dtype, DType::Float(_))
+            ),
+            _ => false,
         }
     }
 

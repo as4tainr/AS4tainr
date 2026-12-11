@@ -1149,6 +1149,8 @@ impl<'a> Machine<'a> {
                         Value::Num(acc)
                     }
                     cmp => {
+                        let x = self.fig_for(x, r)?;
+                        let y = self.fig_for(y, l)?;
                         let o = data::compare(&x, &y)?;
                         Value::Ind(match cmp {
                             BinOp::Eq => o == Ordering::Equal,
@@ -1163,6 +1165,25 @@ impl<'a> Machine<'a> {
                 }
             }
         })
+    }
+
+    /// *HIVAL or *LOVAL compared with a numeric field: the highest or
+    /// lowest value of that field's type, as assigning it would store
+    /// (PUB400, IBM i 7.5, 2026-11-14: a 3-digit zoned field set to
+    /// *HIVAL equals *HIVAL; 999.99 of a 5,2 packed field equals *HIVAL;
+    /// an INT(10) set to *HIVAL is 2147483647). Anything else is unchanged.
+    fn fig_for(&self, v: Value, other: &Expr) -> Result<Value> {
+        if !matches!(v, Value::Fig(Fig::HiVal | Fig::LoVal)) {
+            return Ok(v);
+        }
+        match self.type_of(other) {
+            Some(t) if t.is_numeric() && !matches!(t, DType::Float(_)) => {
+                let mut b = t.initial();
+                data::store(&t, &v, &mut b, Fit::Strict { half_adjust: false }, false)?;
+                data::load(&t, &b)
+            }
+            _ => Ok(v),
+        }
     }
 
     /// The type of what an expression names, when it names a field.
@@ -1404,7 +1425,12 @@ impl<'a> Machine<'a> {
             "SUBST" => {
                 let s = arg(self, 0)?.chars()?;
                 let start = arg(self, 1)?.num()?.to_i128()?;
-                if start < 1 || start as usize > s.len() + 1 {
+                // The start is a position in the string, 1 to its current
+                // length, even with a length of 0 (PUB400, IBM i 7.5,
+                // 2026-11-12: a 10-character field with start 11 and
+                // length 0, and an empty varying field with start 1, are
+                // status 00100).
+                if start < 1 || start as usize > s.len() {
                     bail!(
                         "RNQ0100: %SUBST start {start} is outside the string (length {}).",
                         s.len()
@@ -1479,10 +1505,11 @@ impl<'a> Machine<'a> {
                         }
                         // A named constant (ILE RPG Reference, %SIZE): a
                         // character constant's length; a numeric one's
-                        // size as packed decimal of its digits.
+                        // digits as written, its size as zoned (PUB400,
+                        // IBM i 7.5, 2026-11-14: 12345 is 5, 12.5 is 3, -5
+                        // is 1, .25 is 2, 100.00 is 5).
                         Some(Sym::Const(Value::Num(d))) => {
-                            let digits = (d.int_digits() + d.scale() as u32).max(1);
-                            digits as usize / 2 + 1
+                            (d.int_digits() + d.scale() as u32).max(1) as usize
                         }
                         Some(Sym::Const(c)) => c.chars()?.len(),
                         _ => bail!("%SIZE of {a0:?}"),
@@ -1503,10 +1530,23 @@ impl<'a> Machine<'a> {
                 let pat = arg(self, 0)?.chars()?;
                 let s = arg(self, 1)?.chars()?;
                 let start = match args.get(2) {
-                    Some(x) => self.eval(x)?.num()?.to_i128()? as usize,
+                    Some(x) => self.eval(x)?.num()?.to_i128()?,
                     None => 1,
                 };
-                let found = if pat.is_empty() || start == 0 || start > s.len() {
+                // The start is a position in the string, 1 to its length;
+                // in an empty string nothing is found, whatever the start
+                // (PUB400, IBM i 7.5: start 0, and start 11 of a
+                // 10-character field, are status 00100, 2026-11-12; an
+                // empty varying field gives 0 with start 1, 2, 99, 0 and
+                // -5, 2026-11-13).
+                if !s.is_empty() && (start < 1 || start as usize > s.len()) {
+                    bail!(
+                        "RNQ0100: %SCAN start {start} is outside the string (length {}).",
+                        s.len()
+                    );
+                }
+                let start = start as usize;
+                let found = if pat.is_empty() || s.is_empty() {
                     0
                 } else {
                     s[start - 1..]
@@ -1520,8 +1560,21 @@ impl<'a> Machine<'a> {
             "REPLACE" => {
                 let rep = arg(self, 0)?.chars()?;
                 let s = arg(self, 1)?.chars()?;
+                // The start is 1 to the string's length plus 1, which
+                // appends (PUB400, IBM i 7.5, 2026-11-14: start 0, and
+                // start 9 of a 7-character string, are status 00100;
+                // start 8 appends, with any length).
                 let start = match args.get(2) {
-                    Some(x) => self.eval(x)?.num()?.to_i128()? as usize,
+                    Some(x) => {
+                        let n = self.eval(x)?.num()?.to_i128()?;
+                        if n < 1 || n as usize > s.len() + 1 {
+                            bail!(
+                                "RNQ0100: %REPLACE start {n} is outside the string (length {}).",
+                                s.len()
+                            );
+                        }
+                        n as usize
+                    }
                     None => 1,
                 };
                 let len = match args.get(3) {
@@ -1569,13 +1622,37 @@ impl<'a> Machine<'a> {
             "CHECK" | "CHECKR" => {
                 let set = arg(self, 0)?.chars()?;
                 let s = arg(self, 1)?.chars()?;
+                // The start (ILE RPG Reference, %CHECK, %CHECKR): where
+                // %CHECK begins and %CHECKR ends, a position in the string,
+                // 1 to its length, even when it is empty (PUB400, IBM i
+                // 7.5, 2026-11-13: start 0, start 11 of a 10-character
+                // field and start 1 of an empty varying field are status
+                // 00100; %CHECK('AB' : 'AAABBBCCCD' : 5) is 7,
+                // %CHECKR('CD' : 'AAABBBCCCD' : 5) is 5).
+                let start = match args.get(2) {
+                    Some(x) => {
+                        let n = self.eval(x)?.num()?.to_i128()?;
+                        if n < 1 || n as usize > s.len() {
+                            bail!(
+                                "RNQ0100: %{b} start {n} is outside the string (length {}).",
+                                s.len()
+                            );
+                        }
+                        Some(n as usize)
+                    }
+                    None => None,
+                };
                 let pos = if b == "CHECK" {
-                    s.iter()
+                    let from = start.unwrap_or(1) - 1;
+                    s[from..]
+                        .iter()
                         .position(|c| !set.contains(c))
-                        .map(|p| p + 1)
+                        .map(|p| p + from + 1)
                         .unwrap_or(0)
                 } else {
-                    s.iter()
+                    let to = start.unwrap_or(s.len());
+                    s[..to]
+                        .iter()
                         .rposition(|c| !set.contains(c))
                         .map(|p| p + 1)
                         .unwrap_or(0)
@@ -3448,6 +3525,8 @@ impl<'a> Machine<'a> {
             Stmt::Comp { f1, f2, ind } => {
                 let x = self.eval(f1)?;
                 let y = self.eval(f2)?;
+                let x = self.fig_for(x, f2)?;
+                let y = self.fig_for(y, f1)?;
                 let o = data::compare(&x, &y)?;
                 self.set_result_inds(
                     ind,
@@ -3512,8 +3591,13 @@ impl<'a> Machine<'a> {
                         let t = self
                             .type_of(other)
                             .ok_or_else(|| anyhow!("CLEAR of {other:?}"))?;
+                        // CLEAR of a varying field leaves it empty
+                        // (PUB400, IBM i 7.5, 2026-11-14: length 0), where
+                        // *BLANKS fills it.
                         let v = if t.is_numeric() {
                             Value::Num(Dec::ZERO)
+                        } else if matches!(t, DType::Varchar(_) | DType::VarUcs2(_)) {
+                            Value::Char(Vec::new())
                         } else {
                             Value::Fig(Fig::Blanks)
                         };
@@ -3590,6 +3674,12 @@ impl<'a> Machine<'a> {
     /// as their zoned digits (sign in the zone of the last digit).
     fn move_image(&mut self, ex: &Expr) -> Result<Vec<u8>> {
         let t = self.type_of(ex);
+        // A float operand does not compile (RNF7547, check.rs); a program
+        // that skipped the checks (rpg::call, AS4TAINR_PGM_PATH) gets an
+        // error here rather than a zoned image of 0 digits.
+        if matches!(t, Some(DType::Float(_))) {
+            bail!("MOVE and MOVEL do not take a float field.");
+        }
         let v = self.eval(ex)?;
         Ok(match v {
             Value::Num(d) => {
@@ -4249,6 +4339,11 @@ impl<'a> Machine<'a> {
                     }
                     // An error inside a monitored body goes to the first
                     // ON-ERROR that lists its status (or *ALL / nothing).
+                    // A group none of whose ON-ERRORs takes it is left,
+                    // and the enclosing group gets the error (ILE RPG
+                    // Reference, MONITOR; PUB400 2026-11-12, IBM i 7.5: a
+                    // divide by zero in an inner group with only ON-ERROR
+                    // 00103 goes to the outer group's ON-ERROR 00102).
                     let mut handled = None;
                     let code = errors::status_code(&err);
                     let id = errors::message_id(&err);
@@ -4264,7 +4359,9 @@ impl<'a> Machine<'a> {
                                         })
                                 })
                                 .map(|h| h.1);
-                            break;
+                            if handled.is_some() {
+                                break;
+                            }
                         }
                         monitors.pop();
                     }

@@ -3370,6 +3370,56 @@ ENDPGM";
         .is_err());
 }
 
+/// An error that the inner MONITOR group does not take goes to the
+/// enclosing group (issue #3; ILE RPG Reference, MONITOR), and the inner
+/// group still takes what it lists. Expected values: PUB400, IBM i 7.5,
+/// 2026-11-12, this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn nested_monitor_passes_unhandled_errors_out() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s x packed(5:0) inz(0);
+monitor;
+  monitor;
+    x = 10 / x;
+  on-error 00103;
+    dsply ('MON INNER');
+  endmon;
+on-error 00102;
+  dsply ('MON OUTER');
+endmon;
+dsply ('MON AFTER');
+monitor;
+  monitor;
+    x = 10 / x;
+  on-error 00102;
+    dsply ('INNER TAKES IT');
+  endmon;
+on-error;
+  dsply ('OUTER SHOULD NOT');
+endmon;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "NESTMON".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["MON OUTER", "MON AFTER", "INNER TAKES IT"]);
+}
+
 /// Run commands in a job whose library list is just `lib`.
 async fn job_run(
     client: &Client,
@@ -8350,6 +8400,160 @@ exec sql rollback;
     );
 }
 
+/// catalog::init does not hang behind an open transaction whose owner
+/// waits for a statement queued behind init's own DDL. A connection has
+/// read as4tainr.objects in a transaction, init runs on a second one (its
+/// ALTER TABLE ... ADD COLUMN IF NOT EXISTS waits for the transaction),
+/// and a third connection's SELECT on as4tainr.objects queues behind that
+/// ALTER. That SELECT must finish, and then init, once the transaction
+/// ends. Before, the three waited for each other: parallel test runs
+/// could hang this way.
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_init_does_not_hang_behind_an_open_transaction() {
+    let url = require_db!();
+    let _ = setup(&url).await;
+    let holder = runtime::connect_db(&url).await.unwrap();
+    holder
+        .batch_execute("BEGIN; SELECT count(*) FROM as4tainr.objects")
+        .await
+        .unwrap();
+    let u = url.clone();
+    let init = tokio::spawn(async move {
+        let c = runtime::connect_db(&u).await.unwrap();
+        catalog::init(&c).await
+    });
+    // Let init reach its ALTER, which waits for `holder`.
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    let reader = runtime::connect_db(&url).await.unwrap();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        reader.query_one("SELECT count(*) FROM as4tainr.objects", &[]),
+    )
+    .await;
+    assert!(
+        read.is_ok(),
+        "a SELECT queued behind catalog::init's ALTER never finished"
+    );
+    read.unwrap().unwrap();
+    holder.batch_execute("COMMIT").await.unwrap();
+    let done = tokio::time::timeout(std::time::Duration::from_secs(60), init).await;
+    assert!(done.is_ok(), "catalog::init never finished");
+    done.unwrap().unwrap().unwrap();
+}
+
+/// %REPLACE takes a start from 1 to the string's length plus 1 (which
+/// appends); outside that, status 00100. Expected values: PUB400, IBM i
+/// 7.5, 2026-11-14, this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn replace_takes_a_start_up_to_one_past_the_end() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s s varchar(10) inz('ABCDEFG');
+dcl-s x char(2) inz('XY');
+dcl-s r varchar(20);
+dcl-s p3 int(10) inz(3);
+dcl-s p8 int(10) inz(8);
+dcl-s p9 int(10) inz(9);
+dcl-s p0 int(10) inz(0);
+dcl-s l0 int(10) inz(0);
+dcl-s l2 int(10) inz(2);
+dcl-s l5 int(10) inz(5);
+monitor;
+  r = %replace(x:s:p3:l2);
+  dsply ('REPL START LEN [' + r + ']');
+on-error;
+  dsply ('REPL START LEN ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p3);
+  dsply ('REPL START [' + r + ']');
+on-error;
+  dsply ('REPL START ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s);
+  dsply ('REPL NOSTART [' + r + ']');
+on-error;
+  dsply ('REPL NOSTART ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p3:l0);
+  dsply ('REPL INSERT [' + r + ']');
+on-error;
+  dsply ('REPL INSERT ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p8:l0);
+  dsply ('REPL APPEND [' + r + ']');
+on-error;
+  dsply ('REPL APPEND ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p3:l5);
+  dsply ('REPL LONGLEN [' + r + ']');
+on-error;
+  dsply ('REPL LONGLEN ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p8:l2);
+  dsply ('REPL PASTLEN [' + r + ']');
+on-error;
+  dsply ('REPL PASTLEN ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p9);
+  dsply ('REPL PAST [' + r + ']');
+on-error;
+  dsply ('REPL PAST ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(x:s:p0);
+  dsply ('REPL ZERO [' + r + ']');
+on-error;
+  dsply ('REPL ZERO ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %replace(%trim('  Q '):s:p3:l2);
+  dsply ('REPL TRIM [' + r + ']');
+on-error;
+  dsply ('REPL TRIM ERR ' + %char(%status));
+endmon;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "REPLSTART".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "REPL START LEN [ABXYEFG]",
+            "REPL START [ABXYEFG]",
+            "REPL NOSTART [XYCDEFG]",
+            "REPL INSERT [ABXYCDEFG]",
+            "REPL APPEND [ABCDEFGXY]",
+            "REPL LONGLEN [ABXY]",
+            "REPL PASTLEN [ABCDEFGXY]",
+            "REPL PAST ERR 100",
+            "REPL ZERO ERR 100",
+            "REPL TRIM [ABQEFG]",
+        ]
+    );
+}
+
 /// The decimal places of quotients, products and sums: the values IBM i
 /// 7.5 shows (PUB400, tools/golden/rpg-prec.txt, rows P01-P18).
 #[tokio::test]
@@ -11215,6 +11419,123 @@ INSERT INTO {lib}.EMP VALUES ('000010', 'B01');"
     .await
     .unwrap_err();
     assert!(e.to_string().starts_with("SQL0530"), "{e}");
+}
+
+/// Figurative constants into varying fields fill them to their maximum
+/// length (*BLANKS, *ZEROS, *ALL, *HIVAL, and INZ), while CLEAR leaves
+/// them empty; *HIVAL and *LOVAL compared with a numeric field are the
+/// highest and lowest values of its type. Expected values: PUB400, IBM i
+/// 7.5, 2026-11-14, this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn figurative_constants_fill_varying_fields_and_compare_by_type() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s v varchar(5) inz('XY');
+dcl-s w varchar(5) inz(*blanks);
+dcl-s y varchar(5) inz(*zeros);
+dcl-s p packed(5:2) inz(123.45);
+dcl-s z zoned(3:0) inz(7);
+dcl-s i int(10) inz(5);
+dsply ('VAR INZ BLANKS [' + w + '] ' + %char(%len(w)));
+dsply ('VAR INZ ZEROS [' + y + '] ' + %char(%len(y)));
+v = *blanks;
+dsply ('VAR BLANKS [' + v + '] ' + %char(%len(v)));
+v = 'XY';
+v = *zeros;
+dsply ('VAR ZEROS [' + v + '] ' + %char(%len(v)));
+v = 'XY';
+v = *all'ab';
+dsply ('VAR ALL [' + v + '] ' + %char(%len(v)));
+v = 'XY';
+v = *hival;
+dsply ('VAR HIVAL LEN ' + %char(%len(v)));
+z = *hival;
+if z = *hival;
+  dsply ('ZONED EQ HIVAL YES');
+else;
+  dsply ('ZONED EQ HIVAL NO');
+endif;
+if z < *hival;
+  dsply ('ZONED LT HIVAL YES');
+else;
+  dsply ('ZONED LT HIVAL NO');
+endif;
+p = *loval;
+if p = *loval;
+  dsply ('PACKED EQ LOVAL YES');
+else;
+  dsply ('PACKED EQ LOVAL NO');
+endif;
+p = 999.99;
+if p = *hival;
+  dsply ('PACKED 999.99 EQ HIVAL YES');
+else;
+  dsply ('PACKED 999.99 EQ HIVAL NO');
+endif;
+p = 999.98;
+if p < *hival;
+  dsply ('PACKED 999.98 LT HIVAL YES');
+else;
+  dsply ('PACKED 999.98 LT HIVAL NO');
+endif;
+if i < *hival;
+  dsply ('INT LT HIVAL YES');
+else;
+  dsply ('INT LT HIVAL NO');
+endif;
+i = *hival;
+dsply ('INT HIVAL ' + %char(i));
+if i = *hival;
+  dsply ('INT EQ HIVAL YES');
+else;
+  dsply ('INT EQ HIVAL NO');
+endif;
+v = 'XY';
+clear v;
+dsply ('VAR CLEAR [' + v + '] ' + %char(%len(v)));
+v = 'XY';
+reset v;
+dsply ('VAR RESET [' + v + '] ' + %char(%len(v)));
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "FIGVAR".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "VAR INZ BLANKS [     ] 5",
+            "VAR INZ ZEROS [00000] 5",
+            "VAR BLANKS [     ] 5",
+            "VAR ZEROS [00000] 5",
+            "VAR ALL [ababa] 5",
+            "VAR HIVAL LEN 5",
+            "ZONED EQ HIVAL YES",
+            "ZONED LT HIVAL NO",
+            "PACKED EQ LOVAL YES",
+            "PACKED 999.99 EQ HIVAL YES",
+            "PACKED 999.98 LT HIVAL YES",
+            "INT LT HIVAL YES",
+            "INT HIVAL 2147483647",
+            "INT EQ HIVAL YES",
+            "VAR CLEAR [] 0",
+            "VAR RESET [XY] 2",
+        ]
+    );
 }
 
 /// One value of `VALUES expr` through the SQL interface.
@@ -14854,6 +15175,178 @@ dsply %char(stat('/no/such/dir': st));
     assert_eq!(r.messages, ["0 1", "-1"]);
 }
 
+/// A CONST parameter cannot be changed (issue #5; ILE RPG Reference,
+/// CONST): CRTBNDRPG fails with RNF5346, severity 30, for an assignment to
+/// it, and RNF7542, severity 30, when it is passed to a parameter the
+/// callee can change; a CONST parameter only read compiles (PUB400
+/// 2026-11-12, IBM i 7.5, these sources). CLEAR, %SUBST, a subfield and
+/// an element of one are RNF5346 too (PUB400 2026-11-13).
+#[tokio::test]
+async fn const_parameters_cannot_be_changed() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    let assign = "**FREE
+ctl-opt dftactgrp(*no);
+dcl-s r int(10);
+r = f(5);
+*inlr = *on;
+dcl-proc f;
+  dcl-pi *n int(10);
+    p int(10) const;
+  end-pi;
+  p = 7;
+  return p;
+end-proc;
+";
+    let forward = "**FREE
+ctl-opt dftactgrp(*no);
+dcl-s r int(10) inz(5);
+a(r);
+*inlr = *on;
+dcl-proc a;
+  dcl-pi *n;
+    p int(10) const;
+  end-pi;
+  b(p);
+end-proc;
+dcl-proc b;
+  dcl-pi *n;
+    q int(10);
+  end-pi;
+  q = 9;
+end-proc;
+";
+    let read = "**FREE
+ctl-opt dftactgrp(*no);
+dcl-s r int(10);
+r = f(5);
+*inlr = *on;
+dcl-proc f;
+  dcl-pi *n int(10);
+    p int(10) const;
+  end-pi;
+  return p + 1;
+end-proc;
+";
+    // CLEAR, %SUBST as a target, a LIKEDS subfield and an array element
+    // of a CONST parameter: RNF5346 on lines 20, 21, 27 and 33 (PUB400
+    // 2026-11-13, IBM i 7.5, this source).
+    let others = "**FREE
+// Changes of CONST parameters besides EVAL of the name, for the review
+// of upstream PR #11: CLEAR, %SUBST as a target, a LIKEDS subfield, an
+// array element.
+ctl-opt dftactgrp(*no);
+dcl-ds t qualified template;
+  a char(1);
+end-ds;
+dcl-s s char(4) inz('abcd');
+dcl-ds d likeds(t);
+dcl-s arr int(10) dim(2);
+f1(s);
+f2(d);
+f3(arr);
+*inlr = *on;
+dcl-proc f1;
+  dcl-pi *n;
+    p char(4) const;
+  end-pi;
+  clear p;
+  %subst(p:1:1) = 'x';
+end-proc;
+dcl-proc f2;
+  dcl-pi *n;
+    p likeds(t) const;
+  end-pi;
+  p.a = 'x';
+end-proc;
+dcl-proc f3;
+  dcl-pi *n;
+    p int(10) dim(2) const;
+  end-pi;
+  p(1) = 3;
+end-proc;
+";
+    for (name, src) in [
+        ("CSTA", assign),
+        ("CSTF", forward),
+        ("CSTR", read),
+        ("CSTO", others),
+    ] {
+        source::put_member(
+            &client,
+            &source::Member {
+                library: lib.clone(),
+                file: "QSRC".into(),
+                name: name.into(),
+                srctype: "RPGLE".into(),
+                source: src.into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    for (name, id) in [("CSTA", "*RNF5346 30"), ("CSTF", "*RNF7542 30")] {
+        job.calls.printed.clear();
+        let e = job
+            .run(&format!("CRTBNDRPG PGM({lib}/{name}) SRCFILE({lib}/QSRC)"))
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        assert!(e.contains("RNS9308"), "{name}: {e}");
+        let listing = std::mem::take(&mut job.calls.printed).join("\n");
+        assert!(listing.contains(id), "{name}: {listing}");
+    }
+    cl_cmd(
+        &mut job,
+        format!("CRTBNDRPG PGM({lib}/CSTR) SRCFILE({lib}/QSRC)"),
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let e = job
+        .run(&format!("CRTBNDRPG PGM({lib}/CSTO) SRCFILE({lib}/QSRC)"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(e.contains("RNS9308"), "{e}");
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    let lines: Vec<&str> = listing
+        .lines()
+        .filter(|l| l.starts_with("*RNF5346 30"))
+        // The diagnostic lines (number, then the sequence number), not
+        // the summary's count.
+        .filter(|l| {
+            l.split_whitespace()
+                .nth(3)
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .filter_map(|l| l.split_whitespace().nth(2))
+        .collect();
+    assert_eq!(lines, ["20", "21", "27", "33"], "{listing}");
+}
+
 /// QMHRCVPM by message key (Receive Program Message API): the key names
 /// one message of the job, received also when the call stack entry it
 /// was sent to has ended (iRPGUnit's getLatestEscMsg relies on it on IBM
@@ -15364,6 +15857,183 @@ endmon;
     assert_eq!(r.messages, ["excp RNX0100 100"]);
 }
 
+/// %SUBST and %SCAN take a start from 1 to the string's length (issue
+/// #6); %SCAN of an empty string gives 0 whatever the start. Expected
+/// values: PUB400, IBM i 7.5, 2026-11-12 and 2026-11-13 (start 0 of an
+/// empty varying field), the same program with each line written to a
+/// stream file instead of DSPLY.
+#[tokio::test]
+async fn subst_and_scan_start_within_the_string() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s a char(10) inz('ABCDEFGHIJ');
+dcl-s v varchar(10) inz('');
+dcl-s c char(5);
+dcl-s n packed(3:0);
+dcl-s s0 packed(3:0) inz(0);
+dcl-s s1 packed(3:0) inz(1);
+dcl-s s2 packed(3:0) inz(2);
+dcl-s s10 packed(3:0) inz(10);
+dcl-s s11 packed(3:0) inz(11);
+dcl-s l0 packed(3:0) inz(0);
+monitor;
+  c = %subst(a:s11:l0);
+  dsply ('SUBST PAST 0 [' + c + ']');
+on-error;
+  dsply ('SUBST PAST 0 ERR ' + %char(%status));
+endmon;
+monitor;
+  c = %subst(v:s1:l0);
+  dsply ('SUBST EMPTY ERR? [' + c + ']');
+on-error;
+  dsply ('SUBST EMPTY ERR ' + %char(%status));
+endmon;
+monitor;
+  c = %subst(a:s10:l0);
+  dsply ('SUBST LAST 0 [' + c + ']');
+on-error;
+  dsply ('SUBST LAST 0 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scan('A':a:s11);
+  dsply ('SCAN PAST ' + %char(n));
+on-error;
+  dsply ('SCAN PAST ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scan('A':a:s0);
+  dsply ('SCAN ZERO ' + %char(n));
+on-error;
+  dsply ('SCAN ZERO ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scan('J':a:s10);
+  dsply ('SCAN AT LEN ' + %char(n));
+on-error;
+  dsply ('SCAN AT LEN ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scan('A':v:s2);
+  dsply ('SCAN EMPTY ' + %char(n));
+on-error;
+  dsply ('SCAN EMPTY ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scan('A':v:s0);
+  dsply ('SCAN EMPTY START0 ' + %char(n));
+on-error;
+  dsply ('SCAN EMPTY START0 ERR ' + %char(%status));
+endmon;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SUBSCAN".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "SUBST PAST 0 ERR 100",
+            "SUBST EMPTY ERR 100",
+            "SUBST LAST 0 [     ]",
+            "SCAN PAST ERR 100",
+            "SCAN ZERO ERR 100",
+            "SCAN AT LEN 10",
+            "SCAN EMPTY 0",
+            "SCAN EMPTY START0 0",
+        ]
+    );
+}
+
+/// %SCANRPL's start is a position in the string, 1 to its length. Expected
+/// values from PUB400 (IBM i 7.5, 2026-11-14): with 'abcabca', start 8 and
+/// start 9 are status 00100, as start 0 and a length past the end; start 3
+/// replaces from there on.
+#[tokio::test]
+async fn scanrpl_start_within_the_string() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s s varchar(10) inz('abcabca');
+dcl-s r varchar(30);
+dcl-s p0 int(10) inz(0);
+dcl-s p3 int(10) inz(3);
+dcl-s p8 int(10) inz(8);
+dcl-s p9 int(10) inz(9);
+dcl-s l9 int(10) inz(9);
+monitor;
+  r = %scanrpl('a':'XY':s:p3);
+  dsply ('SRPL START [' + r + ']');
+on-error;
+  dsply ('SRPL START ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %scanrpl('a':'Z':s:p8);
+  dsply ('SRPL END [' + r + ']');
+on-error;
+  dsply ('SRPL END ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %scanrpl('a':'Z':s:p9);
+  dsply ('SRPL PAST [' + r + ']');
+on-error;
+  dsply ('SRPL PAST ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %scanrpl('a':'Z':s:p0);
+  dsply ('SRPL ZERO [' + r + ']');
+on-error;
+  dsply ('SRPL ZERO ERR ' + %char(%status));
+endmon;
+monitor;
+  r = %scanrpl('a':'Z':s:p3:l9);
+  dsply ('SRPL LONG [' + r + ']');
+on-error;
+  dsply ('SRPL LONG ERR ' + %char(%status));
+endmon;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SCANRPLS".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "SRPL START [abcXYbcXY]",
+            "SRPL END ERR 100",
+            "SRPL PAST ERR 100",
+            "SRPL ZERO ERR 100",
+            "SRPL LONG ERR 100",
+        ]
+    );
+}
+
 /// OPTIONS(*TRIM) (ILE RPG Reference, OPTIONS keyword): a CONST or VALUE
 /// character argument is passed without its leading and trailing blanks,
 /// also a variable of the parameter's own type (iRPGUnit's parseNum
@@ -15466,6 +16136,121 @@ endif;
     .unwrap();
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!(r.messages, ["70 0 2", "1970-01-02"]);
+}
+
+/// %SUBST of a character field with literal arguments out of range does
+/// not compile (issue #7): CRTBNDRPG reports RNF0364, severity 20, for
+/// lines 7 and 8 (start 11 and start 12 of a 10-character field) and
+/// RNF0365, severity 20, for line 9 (start 9, length 5), and fails (PUB400
+/// 2026-11-12, IBM i 7.5, this source); start 0 is RNF0362, and a named
+/// constant start or a VARCHAR's declared length count too (2026-11-13).
+#[tokio::test]
+async fn subst_with_constants_out_of_range_does_not_compile() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    let src = "**FREE
+// %SUBST with constant arguments out of range: what the compiler
+// says about each statement.
+ctl-opt dftactgrp(*no);
+dcl-s a char(10) inz('ABCDEFGHIJ');
+dcl-s c char(5);
+c = %subst(a:11);
+c = %subst(a:12:1);
+c = %subst(a:9:5);
+*inlr = *on;
+";
+    // A start of 0, a named constant start, and a start past a VARCHAR's
+    // declared length; a start within it, and a length of 0, compile
+    // (PUB400 2026-11-13, IBM i 7.5, this source).
+    let more = "**FREE
+// %SUBST with constant arguments out of range, for the review of
+// upstream PR #12: a start of 0, a named constant start, and a varchar
+// field with a start past its declared length.
+ctl-opt dftactgrp(*no);
+dcl-c START 11;
+dcl-s a char(10) inz('ABCDEFGHIJ');
+dcl-s v varchar(10) inz('ABC');
+dcl-s c char(5);
+c = %subst(a:0:1);
+c = %subst(a:START);
+c = %subst(v:11);
+c = %subst(v:10:1);
+c = %subst(a:2:0);
+*inlr = *on;
+";
+    for (name, src) in [("SUBK", src), ("SUBK2", more)] {
+        source::put_member(
+            &client,
+            &source::Member {
+                library: lib.clone(),
+                file: "QSRC".into(),
+                name: name.into(),
+                srctype: "RPGLE".into(),
+                source: src.into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    // The (message, line) pairs of the listing's diagnostic lines, not
+    // the summary's counts.
+    let diags = |listing: &str| -> Vec<(String, String)> {
+        listing
+            .lines()
+            .filter(|l| l.starts_with("*RNF03"))
+            .filter_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                let seq = w.get(3)?;
+                (seq.len() == 6 && seq.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| (w[0].to_string(), w[2].to_string()))
+            })
+            .collect()
+    };
+    for (name, want) in [
+        (
+            "SUBK",
+            vec![("*RNF0364", "7"), ("*RNF0364", "8"), ("*RNF0365", "9")],
+        ),
+        (
+            "SUBK2",
+            vec![("*RNF0362", "10"), ("*RNF0364", "11"), ("*RNF0364", "12")],
+        ),
+    ] {
+        job.calls.printed.clear();
+        let e = job
+            .run(&format!("CRTBNDRPG PGM({lib}/{name}) SRCFILE({lib}/QSRC)"))
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        assert!(e.contains("RNS9308"), "{name}: {e}");
+        let listing = std::mem::take(&mut job.calls.printed).join("\n");
+        let want: Vec<(String, String)> = want
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        assert_eq!(diags(&listing), want, "{name}: {listing}");
+    }
 }
 
 /// mitime builds an MI time interval in the variable it is given (also a
@@ -19008,6 +19793,72 @@ async fn verify18_removed_messages_leave_the_job_log() {
     );
 }
 
+/// %SIZE of a numeric named constant is its digits as written (its size
+/// as zoned), not its size as packed. Expected values: PUB400, IBM i 7.5,
+/// 2026-11-14, this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn size_of_a_numeric_named_constant_is_its_digits() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-c K1 12345;
+dcl-c K2 12.5;
+dcl-c K3 1234567;
+dcl-c K4 -5;
+dcl-c K5 0;
+dcl-c K6 123456789012;
+dcl-c K7 .25;
+dcl-c K8 100.00;
+dcl-s n int(10);
+n = %size(K1);
+dsply ('SIZE 12345 ' + %char(n));
+n = %size(K2);
+dsply ('SIZE 12.5 ' + %char(n));
+n = %size(K3);
+dsply ('SIZE 1234567 ' + %char(n));
+n = %size(K4);
+dsply ('SIZE -5 ' + %char(n));
+n = %size(K5);
+dsply ('SIZE 0 ' + %char(n));
+n = %size(K6);
+dsply ('SIZE 123456789012 ' + %char(n));
+n = %size(K7);
+dsply ('SIZE .25 ' + %char(n));
+n = %size(K8);
+dsply ('SIZE 100.00 ' + %char(n));
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "KSIZE".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "SIZE 12345 5",
+            "SIZE 12.5 3",
+            "SIZE 1234567 7",
+            "SIZE -5 1",
+            "SIZE 0 1",
+            "SIZE 123456789012 12",
+            "SIZE .25 2",
+            "SIZE 100.00 5",
+        ]
+    );
+}
+
 /// An RPG program's QMHSNDPM messages in a `system` job's printed job
 /// log, and DSPJOB's printed report (PUB400 2026-10-28,
 /// tools/golden/verify19.txt b19_joblog, b19_dfna, b19_stsa, b19_runa,
@@ -21040,6 +21891,95 @@ ENDPGM
     );
 }
 
+/// MOVE with a float field does not compile (issue #8): CRTBNDRPG fails
+/// with RNF7547, severity 30, on the MOVE (PUB400 2026-11-12, IBM i 7.5,
+/// this source). Before, it compiled and the CALL panicked.
+#[tokio::test]
+async fn move_with_a_float_field_does_not_compile() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    let src = "     H DFTACTGRP(*NO)
+     DF                S              8F   INZ(1.5)
+     DC                S             10A
+     C                   MOVE      F             C
+     C                   EVAL      *INLR = *ON
+";
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: "MVFLT".into(),
+            srctype: "RPGLE".into(),
+            source: src.into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let e = job
+        .run(&format!("CRTBNDRPG PGM({lib}/MVFLT) SRCFILE({lib}/QSRC)"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(e.contains("RNS9308"), "{e}");
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    assert!(listing.contains("*RNF7547 30"), "{listing}");
+}
+
+/// MOVE with a float field run without the compiler's checks (rpg::call,
+/// as sources from AS4TAINR_PGM_PATH are run) ends with an error, not a
+/// panic. On IBM i it does not compile (RNF7547), so there is no run-time
+/// behavior to match; the text is as4tainr's.
+#[tokio::test]
+async fn move_with_a_float_field_is_an_error_when_run() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = "     H DFTACTGRP(*NO)
+     DF                S              8F   INZ(1.5)
+     DC                S             10A
+     C                   MOVE      F             C
+     C                   EVAL      *INLR = *ON
+";
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "MVFLTR".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let e = r.error.map(|e| format!("{e:#}")).unwrap_or_default();
+    assert!(e.contains("do not take a float field"), "{e}");
+}
+
 /// What PUB400 showed for verify26 (2026-10-30, tools/golden/
 /// verify26.txt): DSPLY of a character field longer than 52 bytes does not
 /// compile (s26_dsply60, s26_dsply53: RNF7016 severity 20, RNS9308; 52
@@ -23039,6 +23979,64 @@ async fn fixed_form_constants_and_initial_values() {
             "Alpha beta",
             "4294967295",
             "<"
+        ]
+    );
+}
+
+/// OVERLAY(field : *NEXT) places a subfield past the earlier subfields
+/// that overlay the same field, within it, also after a group subfield
+/// that overlays it (issue #4; ILE RPG Reference, OVERLAY keyword).
+/// Expected values: PUB400, IBM i 7.5, 2026-11-12 and 2026-11-13 (the
+/// group), this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn overlay_next_is_within_the_overlaid_field() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-ds part;
+  PartNumber char(10);
+  Family char(3) overlay(PartNumber);
+  Sequence char(6) overlay(PartNumber : *next);
+  Language char(1) overlay(PartNumber : *next);
+end-ds;
+dcl-ds grpds;
+  pn char(10);
+  grp overlay(pn);
+    g1 char(2) overlay(grp);
+    g2 char(2) overlay(grp : *next);
+  gc char(3) overlay(pn : *next);
+end-ds;
+PartNumber = 'ABC123456E';
+dsply ('OVL FAMILY=' + Family + '|SEQUENCE=' + Sequence + '|LANGUAGE=' + Language + '|');
+dsply ('OVL SIZE=' + %char(%size(part)));
+pn = 'ABCDEFGHIJ';
+dsply ('GRP G1=' + g1 + '|G2=' + g2 + '|GRP=' + grp + '|GC=' + gc + '|');
+dsply ('GRP SIZE=' + %char(%size(grpds)));
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "OVLNEXT".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "OVL FAMILY=ABC|SEQUENCE=123456|LANGUAGE=E|",
+            "OVL SIZE=10",
+            "GRP G1=AB|G2=CD|GRP=ABCD|GC=EFG|",
+            "GRP SIZE=10"
         ]
     );
 }
@@ -25302,6 +26300,184 @@ async fn work_with_move_rename_and_clear() {
         .await
         .unwrap()
         .is_some());
+}
+
+/// %CHECK and %CHECKR take their start (where %CHECK begins and %CHECKR
+/// ends), from 1 to the string's length, even for an empty string; %SCANR
+/// takes it from 1 to the length, and an empty string gives 0. Outside
+/// that, status 00100. Expected values: PUB400, IBM i 7.5, 2026-11-13,
+/// this program with DSPLY written to a stream file.
+#[tokio::test]
+async fn check_checkr_and_scanr_take_a_start_within_the_string() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s a char(10) inz('AAABBBCCCD');
+dcl-s v varchar(10) inz('');
+dcl-s n packed(3:0);
+dcl-s s0 packed(3:0) inz(0);
+dcl-s s1 packed(3:0) inz(1);
+dcl-s s2 packed(3:0) inz(2);
+dcl-s s5 packed(3:0) inz(5);
+dcl-s s9 packed(3:0) inz(9);
+dcl-s s10 packed(3:0) inz(10);
+dcl-s s11 packed(3:0) inz(11);
+monitor;
+  n = %check('A':a);
+  dsply ('CHECK NOSTART ' + %char(n));
+on-error;
+  dsply ('CHECK NOSTART ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('A':a:s2);
+  dsply ('CHECK START2 ' + %char(n));
+on-error;
+  dsply ('CHECK START2 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('AB':a:s5);
+  dsply ('CHECK START5 ' + %char(n));
+on-error;
+  dsply ('CHECK START5 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('A':a:s10);
+  dsply ('CHECK START10 ' + %char(n));
+on-error;
+  dsply ('CHECK START10 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('A':a:s11);
+  dsply ('CHECK START11 ' + %char(n));
+on-error;
+  dsply ('CHECK START11 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('A':a:s0);
+  dsply ('CHECK START0 ' + %char(n));
+on-error;
+  dsply ('CHECK START0 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %check('A':v:s1);
+  dsply ('CHECK EMPTY1 ' + %char(n));
+on-error;
+  dsply ('CHECK EMPTY1 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('CD':a);
+  dsply ('CHECKR NOSTART ' + %char(n));
+on-error;
+  dsply ('CHECKR NOSTART ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('D':a:s9);
+  dsply ('CHECKR START9 ' + %char(n));
+on-error;
+  dsply ('CHECKR START9 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('CD':a:s5);
+  dsply ('CHECKR START5 ' + %char(n));
+on-error;
+  dsply ('CHECKR START5 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('A':a:s11);
+  dsply ('CHECKR START11 ' + %char(n));
+on-error;
+  dsply ('CHECKR START11 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('A':a:s0);
+  dsply ('CHECKR START0 ' + %char(n));
+on-error;
+  dsply ('CHECKR START0 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %checkr('A':v:s1);
+  dsply ('CHECKR EMPTY1 ' + %char(n));
+on-error;
+  dsply ('CHECKR EMPTY1 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('B':a);
+  dsply ('SCANR NOSTART ' + %char(n));
+on-error;
+  dsply ('SCANR NOSTART ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('B':a:s5);
+  dsply ('SCANR START5 ' + %char(n));
+on-error;
+  dsply ('SCANR START5 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('D':a:s10);
+  dsply ('SCANR START10 ' + %char(n));
+on-error;
+  dsply ('SCANR START10 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('A':a:s11);
+  dsply ('SCANR START11 ' + %char(n));
+on-error;
+  dsply ('SCANR START11 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('A':a:s0);
+  dsply ('SCANR START0 ' + %char(n));
+on-error;
+  dsply ('SCANR START0 ERR ' + %char(%status));
+endmon;
+monitor;
+  n = %scanr('A':v:s1);
+  dsply ('SCANR EMPTY1 ' + %char(n));
+on-error;
+  dsply ('SCANR EMPTY1 ERR ' + %char(%status));
+endmon;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "CHKSTART".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "CHECK NOSTART 4",
+            "CHECK START2 4",
+            "CHECK START5 7",
+            "CHECK START10 10",
+            "CHECK START11 ERR 100",
+            "CHECK START0 ERR 100",
+            "CHECK EMPTY1 ERR 100",
+            "CHECKR NOSTART 6",
+            "CHECKR START9 9",
+            "CHECKR START5 5",
+            "CHECKR START11 ERR 100",
+            "CHECKR START0 ERR 100",
+            "CHECKR EMPTY1 ERR 100",
+            "SCANR NOSTART 6",
+            "SCANR START5 6",
+            "SCANR START10 10",
+            "SCANR START11 ERR 100",
+            "SCANR START0 ERR 100",
+            "SCANR EMPTY1 0",
+        ]
+    );
 }
 
 // CHGPF SRCFILE: the file made again from its changed DDS with its
