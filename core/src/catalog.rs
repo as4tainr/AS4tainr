@@ -378,6 +378,10 @@ pub const SYSTEM_LIBRARIES: &[(&str, &str)] = &[
 /// project's earlier name; the value must not change).
 const INIT_LOCK_KEY: i64 = 0x49424D495348;
 
+/// How long `init` keeps trying its set-up while locks are in the way
+/// (as long as the 60 tries of 2 s it made before).
+const INIT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub async fn init(client: &Client) -> Result<()> {
     // `CREATE SCHEMA IF NOT EXISTS` is not safe against concurrent callers:
     // two sessions can both see "missing" and one fails on a duplicate key.
@@ -386,21 +390,29 @@ pub async fn init(client: &Client) -> Result<()> {
     client
         .execute("SELECT pg_advisory_lock($1)", &[&INIT_LOCK_KEY])
         .await?;
-    // Every statement of the catalog's set-up waits at most 2 s for a lock.
-    // An `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` takes ACCESS EXCLUSIVE
-    // even when the column is there, so it waits for any open transaction
-    // that has read the table, and every later statement on the table
-    // queues behind it. When that transaction's owner waits for one of
-    // those statements on another connection, nothing moves, and
+    // Every statement of the catalog's set-up waits at most 100 ms for a
+    // lock. An `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` takes ACCESS
+    // EXCLUSIVE even when the column is there, so it waits for any open
+    // transaction that has read the table, and every later statement on
+    // the table queues behind it. When that transaction's owner waits for
+    // one of those statements on another connection, nothing moves, and
     // PostgreSQL sees no deadlock: parallel tests hung this way. A lock
     // timeout ends the wait and lets the queue drain; the set-up is
-    // idempotent, so it runs again.
-    client.batch_execute("SET lock_timeout = '2s'").await?;
-    let mut attempts = 0;
+    // idempotent, so it runs again, after a pause that lets what queued
+    // behind it through. The wait is short because what queues behind it
+    // has a lock timeout too: a job whose record wait is shorter than
+    // init's wait (`runtime::job_session`) failed on a plain read of
+    // as4tainr.objects while another process initialized (CI: the second
+    // job of allocate_objects_between_jobs waits 500 ms, and init's ALTER
+    // of as4tainr.objects waited 2 s then).
+    client.batch_execute("SET lock_timeout = '100ms'").await?;
+    let start = std::time::Instant::now();
     let result = loop {
         let r = init_catalog(client).await;
         match &r {
-            Err(e) if attempts < 60 && is_lock_timeout(e) => attempts += 1,
+            Err(e) if is_lock_timeout(e) && start.elapsed() < INIT_PATIENCE => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
             _ => break r,
         }
     };
@@ -524,7 +536,7 @@ async fn init_catalog(client: &Client) -> Result<()> {
     client
             .execute(
                 "INSERT INTO as4tainr.xid_clock (xid)
-                 SELECT pg_snapshot_xmin(pg_current_snapshot())::text
+                 SELECT pg_current_snapshot()::text
                   WHERE NOT EXISTS (SELECT 1 FROM as4tainr.xid_clock WHERE at > now() - interval '1 minute')",
                 &[],
             )
