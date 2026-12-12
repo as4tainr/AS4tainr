@@ -1,0 +1,25 @@
+# Roadmap item 2: is a database file's authority checked only when it is opened?
+# IBM Docs: authority to a database file is checked at open, not at each
+# operation (Security reference, IBM i 7.4); authority cannot be granted to or
+# revoked from an open file, except through an authorization list (Planning and
+# setting up system security, IBM i 7.2). Case A: *PUBLIC's authority changed
+# while a batch job has the file open. Case B: the only authority through an
+# authorization list, its entry removed while the file is open; a new open
+# before and after as controls. One batch, one connection.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/native237.txt -f tools/golden/native237 -T 300
+n237_setup|!system -q "DLTF FILE(@LIB@/GN237F)"; system -q "DLTF FILE(@LIB@/GN237G)"; system -q "DLTDTAARA DTAARA(@LIB@/GN237D)"; system "RUNSQL SQL('CREATE TABLE @LIB@.GN237F (K INT NOT NULL, T CHAR(10) NOT NULL) RCDFMT GN237R') COMMIT(*NONE)"; system "RUNSQL SQL('CREATE TABLE @LIB@.GN237G (K INT NOT NULL, T CHAR(10) NOT NULL) RCDFMT GN237R') COMMIT(*NONE)"; system "CRTDTAARA DTAARA(@LIB@/GN237D) TYPE(*CHAR) LEN(60)"
+n237_crt|!system -q "DLTPGM PGM(@LIB@/GN237A)"; system "CRTBNDRPG PGM(@LIB@/GN237A) SRCSTMF('@HOME@/gld/gn237a.rpgle')"
+n237_a_sbm|!system "CHGDTAARA DTAARA(@LIB@/GN237D) VALUE(' ')"; system "SBMJOB CMD(CALL PGM(@LIB@/GN237A) PARM('@LIB@/GN237F' '045' '@LIB@/GN237D')) JOB(GN237A)"
+n237_a_open|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""); case "$v" in *w1*|*open\ 1*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n237_a_rvk|RVKOBJAUT OBJ(@LIB@/GN237F) OBJTYPE(*FILE) USER(*PUBLIC) AUT(*ALL)
+n237_a_grt|GRTOBJAUT OBJ(@LIB@/GN237F) OBJTYPE(*FILE) USER(*PUBLIC) AUT(*CHANGE)
+n237_a_end|!i=0; while [ $i -lt 60 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""); case "$v" in *w2*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT K, T FROM @LIB@.GN237F ORDER BY K\""; system "DSPOBJAUT OBJ(@LIB@/GN237F) OBJTYPE(*FILE) OUTPUT(*PRINT)"
+n237_b_autl|!system -q "DLTAUTL AUTL(AS4T237L)"; system "CRTAUTL AUTL(AS4T237L) AUT(*EXCLUDE)"
+n237_b_sec|!u=$(id -un); system "GRTOBJAUT OBJ(@LIB@/GN237G) OBJTYPE(*FILE) AUTL(AS4T237L)"; system "GRTOBJAUT OBJ(@LIB@/GN237G) OBJTYPE(*FILE) USER(*PUBLIC) AUT(*AUTL)"; system "ADDAUTLE AUTL(AS4T237L) USER($u) AUT(*CHANGE)"; system "RVKOBJAUT OBJ(@LIB@/GN237G) OBJTYPE(*FILE) USER($u) AUT(*ALL)"; system "DSPOBJAUT OBJ(@LIB@/GN237G) OBJTYPE(*FILE) OUTPUT(*PRINT)"
+n237_b_ctl1|!system "CHGDTAARA DTAARA(@LIB@/GN237D) VALUE(' ')"; system "CALL PGM(@LIB@/GN237A) PARM('@LIB@/GN237G' '000' '@LIB@/GN237D')"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""
+n237_b_sbm|!system "CHGDTAARA DTAARA(@LIB@/GN237D) VALUE(' ')"; system "SBMJOB CMD(CALL PGM(@LIB@/GN237A) PARM('@LIB@/GN237G' '045' '@LIB@/GN237D')) JOB(GN237B)"
+n237_b_open|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""); case "$v" in *w1*|*open\ 1*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n237_b_rmv|!u=$(id -un); system "RMVAUTLE AUTL(AS4T237L) USER($u)"; system "DSPAUTL AUTL(AS4T237L) OUTPUT(*PRINT)"
+n237_b_end|!i=0; while [ $i -lt 60 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""); case "$v" in *w2*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n237_b_ctl2|!system "CHGDTAARA DTAARA(@LIB@/GN237D) VALUE(' ')"; system "CALL PGM(@LIB@/GN237A) PARM('@LIB@/GN237G' '000' '@LIB@/GN237D')"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN237D', '@LIB@')) X\""; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT K, T FROM @LIB@.GN237G ORDER BY K\""
+n237_cleanup|!u=$(id -un); system "GRTOBJAUT OBJ(@LIB@/GN237G) OBJTYPE(*FILE) USER($u) AUT(*ALL)"; system "DLTF FILE(@LIB@/GN237F)"; system "DLTF FILE(@LIB@/GN237G)"; system "DLTAUTL AUTL(AS4T237L)"; system "DLTDTAARA DTAARA(@LIB@/GN237D)"; system "DLTPGM PGM(@LIB@/GN237A)"
