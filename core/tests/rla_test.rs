@@ -13624,6 +13624,89 @@ async fn save_changed_objects_while_another_job_has_a_transaction_open() {
     assert!(!have("OPA").await, "OPA saved by the SAVLIB");
 }
 
+/// A save reads its library's indexes from the system catalog while
+/// another session drops a table elsewhere, in the middle of its
+/// transaction: CRTDUPOBJ duplicates its objects all the same (CI:
+/// duplicate_objects failed with "could not open relation" when another
+/// test dropped a table with an index on an expression). The definition
+/// of every index in the database was asked for, and the dropped table's
+/// waited for the DROP, then failed. The save's own connection reads
+/// pg_index without its indexes, as a small catalog makes PostgreSQL
+/// do, so that the test does not depend on the size of the catalog.
+#[tokio::test]
+async fn save_while_another_session_drops_an_indexed_table() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let env = Environment {
+        database_url: format!(
+            "{url}{sep}options=-c%20enable_indexscan%3Doff%20-c%20enable_bitmapscan%3Doff"
+        ),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    let sql = |s: String| format!("RUNSQL SQL('{}') COMMIT(*NONE)", s.replace('\'', "''"));
+    let to = format!("{lib}X");
+    for c in [
+        format!("CRTLIB {to}"),
+        sql(format!("CREATE TABLE {lib}.IXA (ID INT, N CHAR(5))")),
+        sql(format!("CREATE INDEX {lib}.IXAN ON {lib}.IXA (N)")),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    // Another session's table, with an index on an expression, dropped in
+    // a transaction that is still open while the save runs.
+    let other_schema = catalog::ident(&format!("{}_drop", lib.to_ascii_lowercase()));
+    client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {other_schema}; CREATE TABLE {other_schema}.t (b text);
+             CREATE INDEX t_lower ON {other_schema}.t (lower(b))"
+        ))
+        .await
+        .unwrap();
+    let other = runtime::connect_db(&url).await.unwrap();
+    other
+        .batch_execute(&format!("BEGIN; DROP TABLE {other_schema}.t"))
+        .await
+        .unwrap();
+    let commit = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        other.batch_execute("COMMIT").await.unwrap();
+    });
+    let out = cl_cmd(
+        &mut job,
+        format!("CRTDUPOBJ OBJ(*ALL) FROMLIB({lib}) OBJTYPE(*ALL) TOLIB({to}) DATA(*YES)"),
+    )
+    .await;
+    commit.await.unwrap();
+    client
+        .batch_execute(&format!("DROP SCHEMA {other_schema} CASCADE"))
+        .await
+        .unwrap();
+    let out = out.unwrap();
+    assert!(
+        out.iter().any(|l| l.contains("duplicated from library")),
+        "{out:?}"
+    );
+    for (n, t) in [("IXA", "*FILE"), ("IXAN", "*FILE")] {
+        assert!(
+            as4tainr_core::catalog::object_exists(&client, std::slice::from_ref(&to), n, t)
+                .await
+                .unwrap(),
+            "{n} duplicated"
+        );
+    }
+}
+
 #[tokio::test]
 async fn duplicate_objects() {
     // CL reference, CRTDUPOBJ: copies of objects in another library or

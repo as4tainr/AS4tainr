@@ -867,15 +867,17 @@ async fn save_library(
                JOIN pg_namespace n ON n.oid = ic.relnamespace
               WHERE n.nspname = $1
                 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.contype IN ('p', 'u', 'x'))
-                -- An index another session dropped meanwhile has no definition.
-                AND pg_get_indexdef(i.indexrelid) IS NOT NULL
               ORDER BY ic.oid",
             &[&schema],
         )
         .await?
     {
-        // The definition can still go between the filter and the select
-        // list (another session's DROP): such an index is left out.
+        // The definition is asked for in the select list only, so only for
+        // this library's indexes: in the WHERE clause PostgreSQL may ask
+        // for it of every index in the database first, and an index on an
+        // expression waits there for another session's DROP of its table,
+        // then fails ("could not open relation"). An index another session
+        // dropped meanwhile has no definition and is left out.
         let Some(def): Option<String> = r.get(2) else {
             continue;
         };
