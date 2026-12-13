@@ -716,7 +716,10 @@ async fn file_info(srv: &mut crate::mapepire::Server<'_>, ds: &Ds, dt: Dt) -> Ve
     let mut lib = String::from("*USRLIBL");
     let mut file = String::from("%");
     let mut lib_pattern = false;
+    // The file name is a pattern by default (all files), an exact name
+    // once one is given, unless its indicator says so, before or after it.
     let mut file_pattern = true;
+    let mut file_indicator = None;
     let mut long = true;
     let mut bitmap = 0x8000_0000u32;
     let name = |d: &[u8]| {
@@ -732,12 +735,13 @@ async fn file_info(srv: &mut crate::mapepire::Server<'_>, ds: &Ds, dt: Dt) -> Ve
                 file_pattern = false;
             }
             0x3816 => lib_pattern = d.first() == Some(&0xF1),
-            0x3817 => file_pattern = d.first() == Some(&0xF1),
+            0x3817 => file_indicator = Some(d.first() == Some(&0xF1)),
             0x382A => long = d.first() != Some(&0xF1),
             0x3821 if d.len() >= 4 => bitmap = u32::from_be_bytes([d[0], d[1], d[2], d[3]]),
             _ => {}
         }
     }
+    let file_pattern = file_indicator.unwrap_or(file_pattern);
     let q = |v: &str| v.replace('\'', "''");
     let name_col = if long {
         "TABLE_NAME"

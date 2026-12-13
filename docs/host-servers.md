@@ -159,7 +159,10 @@ each page its number and lines, for each line its page, number and text.
 
 `AS4TAINR_HOSTCMD_TRACE=1` writes each program call's name and parameters
 (length, whether it is output, the input bytes in hexadecimal) to
-standard error: the way to see what a client passes a program.
+standard error: the way to see what a client passes a program. The
+passwords of QSYGETPH and QSYCHGPW are not shown, but any other
+program's parameters are, so a password passed to an application's own
+program ends up in the log: turn it on only to look into a problem.
 
 ## Data queues
 

@@ -30985,4 +30985,24 @@ async fn host_servers_sign_on_and_database_attributes() {
     assert_eq!(u32_at(&find(&r, 0x380E), 4), 1, "the file is there");
     let r = exchange(&mut s, file_roi("NOSUCHFILE", 0x0800_0000)).await;
     assert_eq!(u32_at(&find(&r, 0x380E), 4), 0, "no such file");
+    // The file name's pattern indicator (CP 0x3817, 0xF1 a pattern;
+    // JTOpen DBReturnObjectInformationRequestDS) counts wherever it comes
+    // in the request, before the name as well as after it.
+    let mut p = cp(0x3801, &{
+        let mut d = 37u16.to_be_bytes().to_vec();
+        d.extend((lib.len() as u16).to_be_bytes());
+        d.extend(as4tainr_core::hostsrv::ebcdic(&lib, lib.len()));
+        d
+    });
+    p.extend(cp(0x3817, &[0xF1]));
+    p.extend(cp(0x3802, &{
+        let mut d = 37u16.to_be_bytes().to_vec();
+        d.extend(7u16.to_be_bytes());
+        d.extend(as4tainr_core::hostsrv::ebcdic("CUSTMA%", 7));
+        d
+    }));
+    p.extend(cp(0x3821, &0x0800_0000u32.to_be_bytes()));
+    let r = exchange(&mut s, ds(&p, 0xE006, 0x1804, &tmpl(0x8C00_0000))).await;
+    assert_eq!(class_rc(&r), (0, 0));
+    assert_eq!(u32_at(&find(&r, 0x380E), 4), 1, "CUSTMAST by its pattern");
 }
