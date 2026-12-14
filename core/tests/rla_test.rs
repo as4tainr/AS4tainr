@@ -8441,6 +8441,49 @@ async fn catalog_init_does_not_hang_behind_an_open_transaction() {
     done.unwrap().unwrap().unwrap();
 }
 
+/// While catalog::init waits for a lock, a job whose record wait is
+/// short still reads the catalog: init gives way before the job's own
+/// lock timeout ends. Before, init's ALTER of as4tainr.objects waited
+/// 2 s with the job's statements queued behind it, and a job waiting
+/// 500 ms failed with a lock timeout (CI: allocate_objects_between_jobs,
+/// on a SELECT of as4tainr.objects, while a parallel test initialized).
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_init_gives_way_to_a_job_with_a_short_record_wait() {
+    let url = require_db!();
+    let _ = setup(&url).await;
+    let holder = runtime::connect_db(&url).await.unwrap();
+    holder
+        .batch_execute("BEGIN; SELECT count(*) FROM as4tainr.objects")
+        .await
+        .unwrap();
+    let u = url.clone();
+    let init = tokio::spawn(async move {
+        let c = runtime::connect_db(&u).await.unwrap();
+        catalog::init(&c).await
+    });
+    // Let init reach its ALTER, which waits for `holder`.
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    let job = runtime::connect_db(&url).await.unwrap();
+    runtime::job_session(
+        &job,
+        Some("000079/QSECOFR/INITWAIT"),
+        std::time::Duration::from_millis(500),
+    )
+    .await
+    .unwrap();
+    // Reads over three seconds, longer than init's wait was.
+    for _ in 0..20 {
+        job.query_one("SELECT count(*) FROM as4tainr.objects", &[])
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    holder.batch_execute("COMMIT").await.unwrap();
+    let done = tokio::time::timeout(std::time::Duration::from_secs(60), init).await;
+    assert!(done.is_ok(), "catalog::init never finished");
+    done.unwrap().unwrap().unwrap();
+}
+
 /// %REPLACE takes a start from 1 to the string's length plus 1 (which
 /// appends); outside that, status 00100. Expected values: PUB400, IBM i
 /// 7.5, 2026-11-14, this program with DSPLY written to a stream file.
@@ -13689,6 +13732,178 @@ async fn save_changed_objects() {
     .await
     .unwrap_err();
     assert!(e.contains("CPF3770"), "{e}");
+}
+
+/// SAVCHGOBJ since the last SAVLIB while another job has a transaction
+/// open (CL reference, SAVCHGOBJ: the objects changed since the
+/// library's last SAVLIB). A record written and committed before the
+/// SAVLIB is in the save, even when the other job's transaction began
+/// before it; the other job's record, still uncommitted at the SAVLIB,
+/// is not, so its file is saved once that job commits. Before, the
+/// SAVLIB kept only the oldest transaction in progress, and everything
+/// written after it began looked newer than the save (CI:
+/// save_changed_objects saved 1 object where nothing had changed).
+#[tokio::test]
+async fn save_changed_objects_while_another_job_has_a_transaction_open() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    let sql = |s: String| format!("RUNSQL SQL('{}') COMMIT(*NONE)", s.replace('\'', "''"));
+    let to = format!("{lib}O");
+    for c in [
+        format!("CRTLIB {to}"),
+        sql(format!("CREATE TABLE {lib}.OPA (C CHAR(5))")),
+        sql(format!("CREATE TABLE {lib}.OPB (C CHAR(5))")),
+        format!("CRTSAVF FILE({to}/ALL)"),
+        format!("CRTSAVF FILE({to}/CHG)"),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    // The other job's transaction: begun, with a record written in OPB.
+    let other = runtime::connect_db(&url).await.unwrap();
+    other
+        .batch_execute(&format!(
+            "BEGIN; INSERT INTO {}.opb (c) VALUES ('b1')",
+            catalog::ident(&lib)
+        ))
+        .await
+        .unwrap();
+    // Written and committed after that transaction began, before the save.
+    for c in [
+        sql(format!("INSERT INTO {lib}.OPA VALUES ('a1')")),
+        format!("SAVLIB LIB({lib}) DEV(*SAVF) SAVF({to}/ALL)"),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    let e = cl_cmd(
+        &mut job,
+        format!("SAVCHGOBJ OBJ(*ALL) LIB({lib}) DEV(*SAVF) SAVF({to}/CHG)"),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("CPF3770"), "{e}");
+    // The other job commits: OPB has a record the save does not.
+    other.batch_execute("COMMIT").await.unwrap();
+    let out = cl_cmd(
+        &mut job,
+        format!("SAVCHGOBJ OBJ(*ALL) LIB({lib}) DEV(*SAVF) SAVF({to}/CHG)"),
+    )
+    .await
+    .unwrap();
+    assert!(out.iter().any(|l| l.starts_with("CPC3722: 1 ")), "{out:?}");
+    cl_cmd(
+        &mut job,
+        format!("RSTOBJ OBJ(*ALL) SAVLIB({lib}) DEV(*SAVF) SAVF({to}/CHG) RSTLIB({to})"),
+    )
+    .await
+    .unwrap();
+    let have = |n: &'static str| {
+        let client = &client;
+        let to = to.clone();
+        async move {
+            as4tainr_core::catalog::object_exists(client, &[to], n, "*FILE")
+                .await
+                .unwrap()
+        }
+    };
+    assert!(have("OPB").await, "OPB changed");
+    assert!(!have("OPA").await, "OPA saved by the SAVLIB");
+}
+
+/// A save reads its library's indexes from the system catalog while
+/// another session drops a table elsewhere, in the middle of its
+/// transaction: CRTDUPOBJ duplicates its objects all the same (CI:
+/// duplicate_objects failed with "could not open relation" when another
+/// test dropped a table with an index on an expression). The definition
+/// of every index in the database was asked for, and the dropped table's
+/// waited for the DROP, then failed. The save's own connection reads
+/// pg_index without its indexes, as a small catalog makes PostgreSQL
+/// do, so that the test does not depend on the size of the catalog.
+#[tokio::test]
+async fn save_while_another_session_drops_an_indexed_table() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let env = Environment {
+        database_url: format!(
+            "{url}{sep}options=-c%20enable_indexscan%3Doff%20-c%20enable_bitmapscan%3Doff"
+        ),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    let sql = |s: String| format!("RUNSQL SQL('{}') COMMIT(*NONE)", s.replace('\'', "''"));
+    let to = format!("{lib}X");
+    for c in [
+        format!("CRTLIB {to}"),
+        sql(format!("CREATE TABLE {lib}.IXA (ID INT, N CHAR(5))")),
+        sql(format!("CREATE INDEX {lib}.IXAN ON {lib}.IXA (N)")),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    // Another session's table, with an index on an expression, dropped in
+    // a transaction that is still open while the save runs.
+    let other_schema = catalog::ident(&format!("{}_drop", lib.to_ascii_lowercase()));
+    client
+        .batch_execute(&format!(
+            "CREATE SCHEMA {other_schema}; CREATE TABLE {other_schema}.t (b text);
+             CREATE INDEX t_lower ON {other_schema}.t (lower(b))"
+        ))
+        .await
+        .unwrap();
+    let other = runtime::connect_db(&url).await.unwrap();
+    other
+        .batch_execute(&format!("BEGIN; DROP TABLE {other_schema}.t"))
+        .await
+        .unwrap();
+    let commit = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        other.batch_execute("COMMIT").await.unwrap();
+    });
+    let out = cl_cmd(
+        &mut job,
+        format!("CRTDUPOBJ OBJ(*ALL) FROMLIB({lib}) OBJTYPE(*ALL) TOLIB({to}) DATA(*YES)"),
+    )
+    .await;
+    commit.await.unwrap();
+    client
+        .batch_execute(&format!("DROP SCHEMA {other_schema} CASCADE"))
+        .await
+        .unwrap();
+    let out = out.unwrap();
+    assert!(
+        out.iter().any(|l| l.contains("duplicated from library")),
+        "{out:?}"
+    );
+    for (n, t) in [("IXA", "*FILE"), ("IXAN", "*FILE")] {
+        assert!(
+            as4tainr_core::catalog::object_exists(&client, std::slice::from_ref(&to), n, t)
+                .await
+                .unwrap(),
+            "{n} duplicated"
+        );
+    }
 }
 
 #[tokio::test]

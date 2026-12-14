@@ -867,15 +867,17 @@ async fn save_library(
                JOIN pg_namespace n ON n.oid = ic.relnamespace
               WHERE n.nspname = $1
                 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.contype IN ('p', 'u', 'x'))
-                -- An index another session dropped meanwhile has no definition.
-                AND pg_get_indexdef(i.indexrelid) IS NOT NULL
               ORDER BY ic.oid",
             &[&schema],
         )
         .await?
     {
-        // The definition can still go between the filter and the select
-        // list (another session's DROP): such an index is left out.
+        // The definition is asked for in the select list only, so only for
+        // this library's indexes: in the WHERE clause PostgreSQL may ask
+        // for it of every index in the database first, and an index on an
+        // expression waits there for another session's DROP of its table,
+        // then fails ("could not open relation"). An index another session
+        // dropped meanwhile has no definition and is left out.
         let Some(def): Option<String> = r.get(2) else {
             continue;
         };
@@ -2019,13 +2021,17 @@ impl Job<'_> {
             command: cmd.def.name.to_string(),
             libraries: Vec::new(),
         };
-        // Where the transactions are before the save: what changes after
-        // this is newer than the save (SAVCHGOBJ).
+        // Where the transactions are before the save, as a snapshot: what
+        // it does not see (committed after it, or still in progress then)
+        // is newer than the save (SAVCHGOBJ). Only the oldest transaction
+        // in progress, the snapshot's xmin, was kept before: another
+        // job's long transaction then made everything written after it
+        // start look newer than the save, written before the save or not.
         let xid: String = self
             .client
             .query_one(
                 "INSERT INTO as4tainr.xid_clock (xid)
-                 VALUES (pg_snapshot_xmin(pg_current_snapshot())::text) RETURNING xid",
+                 VALUES (pg_current_snapshot()::text) RETURNING xid",
                 &[],
             )
             .await?
@@ -2226,7 +2232,9 @@ impl Job<'_> {
     }
 
     /// The number of records of a physical file (None: not a table), and
-    /// whether one was written after the transactions were at `xid`.
+    /// whether one was written after the transactions were at `xid`: a
+    /// snapshot (`pg_current_snapshot()`'s text), or, as saves before it
+    /// kept, a transaction ID.
     async fn records(
         &self,
         lib: &str,
@@ -2245,20 +2253,33 @@ impl Job<'_> {
         if !is_table {
             return Ok(None);
         }
-        // A record written after `xid` has a younger xmin (frozen records
-        // are the oldest); one transaction more is counted as newer.
-        let r = self
-            .client
-            .query_one(
-                &format!(
-                    "SELECT count(*)::bigint,
-                            coalesce(bool_or(age(t.xmin)::numeric <=
-                              pg_snapshot_xmax(pg_current_snapshot())::text::numeric - $1::text::numeric + 1), false)
-                       FROM {table} t"
-                ),
-                &[&xid.unwrap_or("0")],
+        let sql = if xid.is_some_and(|x| x.contains(':')) {
+            // A record written after the snapshot: its xmin, made a full
+            // (64-bit) transaction ID against where the transactions are
+            // now, is one the snapshot does not see. The special IDs
+            // below 3 (frozen, bootstrap) are the oldest.
+            format!(
+                "SELECT count(*)::bigint,
+                        coalesce(bool_or(CASE WHEN t.xmin::text::numeric < 3 OR x.full_xid < 3 THEN false
+                                         ELSE NOT pg_visible_in_snapshot(x.full_xid::text::xid8, $1::text::pg_snapshot)
+                                         END), false)
+                   FROM {table} t,
+                        LATERAL (SELECT n.next - mod(mod(n.next, 4294967296) - t.xmin::text::numeric + 4294967296,
+                                                     4294967296) AS full_xid
+                                   FROM (SELECT pg_snapshot_xmax(pg_current_snapshot())::text::numeric AS next) n) x"
             )
-            .await?;
+        } else {
+            // A record written after `xid` has a younger xmin (frozen
+            // records are the oldest); one transaction more is counted as
+            // newer.
+            format!(
+                "SELECT count(*)::bigint,
+                        coalesce(bool_or(age(t.xmin)::numeric <=
+                          pg_snapshot_xmax(pg_current_snapshot())::text::numeric - $1::text::numeric + 1), false)
+                   FROM {table} t"
+            )
+        };
+        let r = self.client.query_one(&sql, &[&xid.unwrap_or("0")]).await?;
         Ok(Some((r.get(0), xid.is_some() && r.get::<_, bool>(1))))
     }
 
