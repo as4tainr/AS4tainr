@@ -16,7 +16,7 @@ use crate::dds::FieldDef;
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Client, Row};
 
 /// Record values as strings keyed by field name (numbers as plain decimal
@@ -101,6 +101,23 @@ pub struct OpenFile {
 const RECORD_LOCK_SQL: &str = "SELECT pg_advisory_lock(hashtext($1), ($2::bigint)::int)";
 const RECORD_TRY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock(hashtext($1), ($2::bigint)::int)";
 const RECORD_UNLOCK_SQL: &str = "SELECT pg_advisory_unlock(hashtext($1), ($2::bigint)::int)";
+
+/// Parameters with their types for `query_typed`/`execute_typed`: the
+/// statement goes to the server in one round trip, as an unnamed
+/// statement. `query` with SQL text prepares a statement first, a round
+/// trip of its own, on every record operation.
+fn as_text(params: &[String]) -> Vec<(&(dyn ToSql + Sync), Type)> {
+    params
+        .iter()
+        .map(|s| (s as &(dyn ToSql + Sync), Type::TEXT))
+        .collect()
+}
+
+/// The parameters of the record lock statements: the physical file's
+/// name and the relative record number.
+fn lock_params<'a>(name: &'a String, rrn: &'a i64) -> [(&'a (dyn ToSql + Sync), Type); 2] {
+    [(name, Type::TEXT), (rrn, Type::INT8)]
+}
 
 /// The job holding a record lock, by its database session's
 /// application_name (`runtime::job_session` sets it to the job's name).
@@ -218,7 +235,7 @@ impl OpenFile {
             return Ok(r);
         }
         let got: bool = client
-            .query_one(RECORD_TRY_LOCK_SQL, &[&self.lock_name, &rrn])
+            .query_typed_one(RECORD_TRY_LOCK_SQL, &lock_params(&self.lock_name, &rrn))
             .await?
             .get(0);
         if !got {
@@ -235,7 +252,7 @@ impl OpenFile {
             };
             set("LCKW").await;
             let waited = client
-                .execute(RECORD_LOCK_SQL, &[&self.lock_name, &rrn])
+                .execute_typed(RECORD_LOCK_SQL, &lock_params(&self.lock_name, &rrn))
                 .await;
             set("RUN").await;
             if let Err(e) = waited {
@@ -269,7 +286,7 @@ impl OpenFile {
             Some((rec, _)) => r.record = Some(rec),
             None => {
                 client
-                    .execute(RECORD_UNLOCK_SQL, &[&self.lock_name, &rrn])
+                    .execute_typed(RECORD_UNLOCK_SQL, &lock_params(&self.lock_name, &rrn))
                     .await?;
                 self.current_rrn = None;
                 bail!(
@@ -287,7 +304,7 @@ impl OpenFile {
     pub async fn release(&mut self, client: &Client) -> Result<()> {
         if let Some(rrn) = self.locked.take() {
             client
-                .execute(RECORD_UNLOCK_SQL, &[&self.lock_name, &rrn])
+                .execute_typed(RECORD_UNLOCK_SQL, &lock_params(&self.lock_name, &rrn))
                 .await?;
         }
         Ok(())
@@ -509,8 +526,7 @@ impl OpenFile {
             self.select_list(),
             self.file.table()
         );
-        let p: Vec<&(dyn ToSql + Sync)> = params.iter().map(|s| s as &(dyn ToSql + Sync)).collect();
-        let row = client.query_opt(&sql, &p).await?;
+        let row = client.query_typed_opt(&sql, &as_text(params)).await?;
         Ok(row.map(|r| self.row_to_record(&r)))
     }
 
@@ -735,8 +751,10 @@ impl OpenFile {
                 exprs.join(", ")
             )
         };
-        let p: Vec<&(dyn ToSql + Sync)> = params.iter().map(|s| s as &(dyn ToSql + Sync)).collect();
-        let row = client.query_one(&sql, &p).await.map_err(map_db_error)?;
+        let row = client
+            .query_typed_one(&sql, &as_text(&params))
+            .await
+            .map_err(map_db_error)?;
         Ok(row.get(0))
     }
 
@@ -767,8 +785,10 @@ impl OpenFile {
             sets.join(", "),
             params.len()
         );
-        let p: Vec<&(dyn ToSql + Sync)> = params.iter().map(|s| s as &(dyn ToSql + Sync)).collect();
-        let n = client.execute(&sql, &p).await.map_err(map_db_error)?;
+        let n = client
+            .execute_typed(&sql, &as_text(&params))
+            .await
+            .map_err(map_db_error)?;
         if n == 0 {
             bail!(
                 "CPF5013: record {rrn} of file {} no longer exists",
@@ -814,9 +834,9 @@ impl OpenFile {
         self.not_a_view()?;
         let rrn = self.require_current("DELETE")?;
         let n = client
-            .execute(
+            .execute_typed(
                 &format!("DELETE FROM {} WHERE rrn = $1", self.file.table()),
-                &[&rrn],
+                &[(&rrn, Type::INT8)],
             )
             .await?;
         if n == 0 {
