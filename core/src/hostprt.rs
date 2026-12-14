@@ -453,6 +453,25 @@ fn action_command(
     target: Option<(String, String)>,
 ) -> Option<String> {
     let quote = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    // An output queue or library name from the client: as typed when it
+    // is a name or special value, quoted otherwise, so that a name like
+    // `Q) USRDTA(X` stays one value the command refuses instead of adding
+    // parameters to it.
+    let name = |v: &str| {
+        let v = v.trim();
+        let simple = !v.is_empty()
+            && v.len() <= 11
+            && v.char_indices().all(|(i, c)| {
+                c.is_ascii_alphanumeric()
+                    || matches!(c, '$' | '#' | '@' | '_' | '.')
+                    || (c == '*' && i == 0)
+            });
+        if simple {
+            v.to_string()
+        } else {
+            quote(v)
+        }
+    };
     let file = format!(
         "FILE({}) JOB({:06}/{}/{}) SPLNBR({})",
         s.file, s.job_number, s.job_user, s.job_name, s.number
@@ -468,13 +487,13 @@ fn action_command(
         RELEASE => format!("RLSSPLF {file}"),
         DELETE => format!("DLTSPLF {file}"),
         MOVE => {
-            let (lib, name) = target?;
+            let (lib, q) = target?;
             let lib = if lib.trim().is_empty() {
                 "*LIBL".to_string()
             } else {
                 lib
             };
-            format!("CHGSPLFA {file} OUTQ({}/{})", lib.trim(), name.trim())
+            format!("CHGSPLFA {file} OUTQ({}/{})", name(&lib), name(&q))
         }
         _ => {
             let mut c = format!("CHGSPLFA {file}");
@@ -484,7 +503,7 @@ fn action_command(
                     .map(|v| text(v))
                     .filter(|l| !l.trim().is_empty())
                     .unwrap_or_else(|| "*LIBL".into());
-                c.push_str(&format!(" OUTQ({}/{})", lib.trim(), q.trim()));
+                c.push_str(&format!(" OUTQ({}/{})", name(&lib), name(&q)));
             }
             if let Some(u) = given.get(&ATTR_USERDATA).map(|v| text(v)) {
                 c.push_str(&format!(" USRDTA({})", quote(&u)));
@@ -620,6 +639,43 @@ mod tests {
         // The type of a string is 5, of a four-byte binary 3.
         assert_eq!(u16::from_be_bytes([cp[12], cp[13]]), 5);
         assert_eq!(u16::from_be_bytes([cp[24], cp[25]]), 3);
+    }
+
+    // An output queue name from the client is one value of OUTQ: a name
+    // with a parenthesis is quoted (CL reference, the parts of a command:
+    // a quoted string is one value), so it cannot add USRDTA or other
+    // parameters to CHGSPLFA; names and special values stay as typed.
+    #[test]
+    fn output_queue_names_stay_one_value() {
+        let s = crate::spoolapi::Splf {
+            id: 1,
+            job_number: 12,
+            job_name: "QPADEV0001".into(),
+            job_user: "BOB".into(),
+            file: "QSYSPRT".into(),
+            number: 1,
+            status: "*READY".into(),
+            user_data: String::new(),
+            outq: "QPRINT".into(),
+            outq_lib: "QGPL".into(),
+            pages: 1,
+            opened: (String::new(), String::new()),
+            bytes: 0,
+        };
+        let moved = |lib: &str, q: &str| {
+            action_command(&s, MOVE, &HashMap::new(), Some((lib.into(), q.into()))).unwrap()
+        };
+        assert_eq!(
+            moved("QGPL", "QPRINT"),
+            "CHGSPLFA FILE(QSYSPRT) JOB(000012/BOB/QPADEV0001) SPLNBR(1) OUTQ(QGPL/QPRINT)"
+        );
+        assert!(moved("", "QPRINT").ends_with(" OUTQ(*LIBL/QPRINT)"));
+        assert!(moved("QGPL", "Q) USRDTA(X").ends_with(" OUTQ(QGPL/'Q) USRDTA(X')"));
+        assert!(moved("A'B", "QPRINT").ends_with(" OUTQ('A''B'/QPRINT)"));
+        let mut given = HashMap::new();
+        given.insert(ATTR_OUTQUE, crate::rpg::data::e("QPRINT) COPIES(9"));
+        let c = action_command(&s, CHANGE_ATTRIBUTES, &given, None).unwrap();
+        assert!(c.ends_with(" OUTQ(*LIBL/'QPRINT) COPIES(9')"), "{c}");
     }
 
     // JTOpen NPAttrFloat: packed decimal (15,5), positive sign F: 6.00000

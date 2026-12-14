@@ -248,11 +248,16 @@ async fn call_program(srv: &mut crate::mapepire::Server<'_>, ds: &Ds) -> Vec<u8>
     let parms = call_parms(ds);
     // AS4TAINR_HOSTCMD_TRACE=1: each program call's name and parameters
     // (output length, output or not, the input bytes in hexadecimal) on
-    // standard error, to see what a client passes a program.
+    // standard error, to see what a client passes a program. Passwords
+    // are left out (`secret_parameter`).
     if std::env::var_os("AS4TAINR_HOSTCMD_TRACE").is_some() {
         eprintln!("as-rmtcmd call {lib}/{name}: {} parameters", parms.len());
         for (k, p) in parms.iter().enumerate() {
-            let hex: String = p.data.iter().map(|b| format!("{b:02X}")).collect();
+            let hex: String = if secret_parameter(&name, k + 1) {
+                format!("({} bytes not shown: a password)", p.data.len())
+            } else {
+                p.data.iter().map(|b| format!("{b:02X}")).collect()
+            };
             eprintln!(
                 "as-rmtcmd   parm {}: length {} {} input {}",
                 k + 1,
@@ -442,9 +447,34 @@ fn message(m: &crate::mapepire::ClMessage, subst: &[u8]) -> Vec<u8> {
     param(0x1106, &d)
 }
 
+/// Whether parameter `n` (from 1) of a system API is a password, which
+/// the call trace does not show: QSYGETPH's 2nd (IBM Docs, "Get Profile
+/// Handle (QSYGETPH) API", IBM i 7.5,
+/// https://www.ibm.com/docs/en/i/7.5?topic=ssw_ibm_i_75/apis/QSYGETPH.htm)
+/// and QSYCHGPW's 2nd and 3rd, the current and new passwords ("Change
+/// User Password (QSYCHGPW) API",
+/// https://www.ibm.com/docs/en/i/7.5?topic=ssw_ibm_i_75/apis/QSYCHGPW.htm),
+/// both read 2026-12-13.
+fn secret_parameter(program: &str, n: usize) -> bool {
+    matches!(
+        (program.trim().to_ascii_uppercase().as_str(), n),
+        ("QSYGETPH", 2) | ("QSYCHGPW", 2 | 3)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_leaves_out_passwords() {
+        assert!(secret_parameter("QSYGETPH", 2));
+        assert!(!secret_parameter("QSYGETPH", 1));
+        assert!(secret_parameter("qsychgpw ", 2));
+        assert!(secret_parameter("QSYCHGPW", 3));
+        assert!(!secret_parameter("QSYCHGPW", 4));
+        assert!(!secret_parameter("MYPGM", 2));
+    }
 
     #[test]
     fn program_call_parameters_as_jtopen_sends_them() {
