@@ -699,15 +699,8 @@ impl Machine<'_> {
             .fref
             .clone()
             .ok_or_else(|| anyhow!("{} is not a database file", fi.decl.name))?;
-        let client = self.io.client;
-        self.block(crate::authority::check(
-            client,
-            &self.io.user,
-            &fref.library,
-            &fref.file.name,
-            "*FILE",
-            crate::authority::Aut::Change,
-        ))?;
+        // The file's authority was checked at its open, as IBM i does
+        // (interp.rs file_op_inner's WRITE).
         let rec = if r.del {
             Record::new()
         } else if fi.program_described {

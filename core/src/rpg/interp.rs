@@ -2702,15 +2702,16 @@ impl<'a> Machine<'a> {
                 }
             }
             FileOp::Write | FileOp::Update | FileOp::Delete => {
-                let fref = self.fref_of(i)?;
-                self.block(crate::authority::check(
-                    self.io.client,
-                    &self.io.user,
-                    &fref.library,
-                    &fref.file.name,
-                    "*FILE",
-                    crate::authority::Aut::Change,
-                ))?;
+                // The file's authority was checked when it was opened
+                // (open_file_inner: *CHANGE for an update, output or add
+                // file), not again here: IBM i checks a database file's
+                // authority at open, not at each operation (IBM Docs,
+                // Security reference, IBM i 7.4), and a job that has the
+                // file open goes on writing after its authority is
+                // removed (PUB400, IBM i 7.5, 2026-12-02,
+                // tools/golden/native237.txt n237_b_end). A file with no
+                // description is still an error here.
+                self.fref_of(i)?;
                 let rec = if op == FileOp::Delete {
                     Record::new()
                 } else {
