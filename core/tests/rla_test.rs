@@ -1611,6 +1611,95 @@ async fn cusnos_above_6(client: &Client, lib: &str) -> Vec<String> {
         .collect()
 }
 
+/// Under commitment control a file operation that fails does not end the
+/// unit of work: a WRITE of a key that is already there fails with file
+/// status 01021, and the records written before and after it are
+/// committed by the COMMIT that follows. as4tainr runs each operation in
+/// a savepoint of the unit of work for this, and the savepoint now goes
+/// to the server ahead of the operation's own statements.
+// Source: IBM Docs, "File Status Codes" (01021: a write of a record that
+// already exists), ILE RPG Reference, IBM i 7.5,
+// https://www.ibm.com/docs/en/i/7.5.0?topic=structure-file-status-codes, read
+// 2026-12-03; IBM Docs, "COMMIT (Commit)", ILE RPG Reference, IBM i 7.5,
+// https://www.ibm.com/docs/en/i/7.5?topic=codes-commit-commit, read
+// 2026-12-03 (all changes since the last commitment boundary become
+// permanent).
+#[tokio::test]
+async fn commitment_control_failed_operation_keeps_the_unit_of_work() {
+    use as4tainr_core::commands::{Environment, Job, Outcome};
+    use as4tainr_core::jobs;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let mut c = runtime::connect_db(&url).await.unwrap();
+    let rpg = "**FREE
+dcl-f CUSTMAST usage(*update:*output) keyed commit;
+cuscty = 'S';
+cusbal = 0;
+cusno = 30;
+cusnam = 'Before';
+write custrec;
+cusnam = 'Again';
+write(e) custrec;
+dsply %char(%status);
+cusno = 31;
+cusnam = 'After';
+write custrec;
+chain 30 custmast;
+dsply cusnam;
+commit;
+*inlr = *on;
+";
+    catalog::create_program(&mut c, &lib, "CMTDUP", "RPGLE", "", rpg, true)
+        .await
+        .unwrap();
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let id = jobs::start_interactive(
+        &client,
+        &format!("D{}", &lib[1..]),
+        "QSECOFR",
+        None,
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: None,
+        libl: vec![lib.clone()],
+        display: None,
+        id: Some(id.clone()),
+        calls: Default::default(),
+    };
+    job.run("STRCMTCTL LCKLVL(*CHG) CMTSCOPE(*JOB)")
+        .await
+        .unwrap();
+    let m = match job.run("CALL CMTDUP").await.unwrap() {
+        Outcome::Messages(m) => m,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(m, ["DSPLY  1021", "DSPLY  Before"]);
+    // Another job sees both records: the COMMIT made them permanent.
+    let rows: Vec<String> = client
+        .query(
+            &format!(
+                "SELECT cusno::text || ' ' || trim(cusnam) FROM {}.custmast WHERE cusno IN (30, 31) ORDER BY cusno",
+                catalog::ident(&lib)
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect();
+    assert_eq!(rows, ["30 Before", "31 After"]);
+    jobs::end(&client, &id, true).await.unwrap();
+}
+
 /// Commitment control (IBM CL reference STRCMTCTL, ENDCMTCTL, COMMIT,
 /// ROLLBACK; ILE RPG Reference COMMIT and ROLBK operations and the COMMIT
 /// file keyword; Db2 for i SQL Reference COMMIT, ROLLBACK and SET OPTION
