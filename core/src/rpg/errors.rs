@@ -442,6 +442,9 @@ impl<'a> Machine<'a> {
         self.ds_bin4(&ds, 283, len);
         match self.prog.files[i].decl.device.as_str() {
             // Database: the relative record number of the record.
+            // At the end of file it keeps the last record's (PUB400,
+            // IBM i 7.5, 2026-11-20).
+            "DISK" if rrn.is_none() && st.eof => {}
             "DISK" => self.ds_bin4(&ds, 397, rrn.unwrap_or(0)),
             // Printer: the current line and page.
             "PRINTER" => {
@@ -596,6 +599,15 @@ impl<'a> Machine<'a> {
         };
         match op {
             FileOp::Write => self.files[i].writes += 1,
+            // A read that reaches the end of file, or a CHAIN that finds no
+            // record, reads none and is not counted (an update
+            // file's count after two READs and the READ
+            // at the end is 1, 2, 2; a keyed one: CHAIN not found 0,
+            // CHAIN found 1, SETLL 1, READ at the end 1; PUB400, IBM i 7.5,
+            // 2026-11-27).
+            FileOp::Read | FileOp::ReadE | FileOp::ReadP | FileOp::ReadPE
+                if r.is_ok() && self.files[i].status.eof => {}
+            FileOp::Chain if r.is_ok() && !self.files[i].status.found => {}
             FileOp::Read
             | FileOp::ReadE
             | FileOp::ReadP
@@ -631,7 +643,19 @@ impl<'a> Machine<'a> {
         }
         let st = &mut self.files[i].status;
         st.opcode = format!("{:<5}{}", opcode_name(op), if by_name { 'F' } else { 'R' });
-        st.record = record;
+        // A read of a database file that reaches the end of file read no
+        // record: the INFDS's record format (38-45) is blank (PUB400,
+        // IBM i 7.5, 2026-11-20).
+        let eof_read = st.eof
+            && matches!(
+                op,
+                FileOp::Read | FileOp::ReadE | FileOp::ReadP | FileOp::ReadPE
+            );
+        st.record = if eof_read && self.prog.files[i].decl.device == "DISK" {
+            String::new()
+        } else {
+            record
+        };
         self.infds_update(i);
         // With E or an error indicator, the error is the operation's: the
         // program goes on with %ERROR (or the indicator) on and the file's
