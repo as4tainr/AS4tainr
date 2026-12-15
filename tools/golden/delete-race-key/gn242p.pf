@@ -1,0 +1,9 @@
+     A* A file keyed by group and line, whose records another job locks
+     A* and deletes.
+     A                                      UNIQUE
+     A          R GN242R
+     A            G              3S 0
+     A            L              3S 0
+     A            T             10A
+     A          K G
+     A          K L

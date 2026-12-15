@@ -1272,6 +1272,270 @@ async fn update_and_delete_act_on_the_last_record_read() {
     assert!(!f.chain(&client, &k(&["3"])).await.unwrap().found);
 }
 
+/// A read of an update file that waits for a record another job holds, and
+/// that job then deletes the record: READ, READP, READE and READPE go on
+/// to the next record (the one before), or to the end of file when no
+/// record is left; a CHAIN finds none. Expected values: PUB400, IBM i 7.5,
+/// 2026-12-15, with these files, their rows and job B's programs (the
+/// capture notes each read in a data area, with the seconds it took; here
+/// DSPLY writes the same notes without the seconds). Job A, submitted,
+/// reads a record for update, waits 15 seconds and deletes it; meanwhile
+/// job B reads it:
+/// - tools/golden/delete-race.txt: B's READ meets record 2 and gets 3,
+///   then a CHAIN of 2 finds none ("R1:1 0s; R2:3 14s; C2:notfound 0s");
+///   its CHAIN of 3, held, finds none ("C3:notfound 14s"); its READP meets
+///   record 5 and gets 4 ("P1:6 0s; P2:4 14s");
+/// - tools/golden/delete-race-key.txt: B's READE meets line 2 and gets
+///   line 3 ("E1:1-1 0s; E2:1-3 14s"); its READPE from the group's end
+///   meets line 3 and gets line 1 ("Q1:1-1 14s"); its READE meets line 1,
+///   the group's last, and is at the end of file ("X1:eof 14s").
+#[tokio::test]
+async fn a_read_skips_a_record_another_job_deletes_meanwhile() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (mut client, lib) = setup(&url).await;
+    let pf = dds::parse_pf(
+        "GN241P",
+        r#"     A                                      UNIQUE
+     A          R GN241R
+     A            K              3S 0
+     A            T             10A
+     A          K K
+"#,
+    )
+    .unwrap();
+    catalog::create_physical_file(&mut client, &lib, &pf)
+        .await
+        .unwrap();
+    let pf = dds::parse_pf(
+        "GN242P",
+        r#"     A                                      UNIQUE
+     A          R GN242R
+     A            G              3S 0
+     A            L              3S 0
+     A            T             10A
+     A          K G
+     A          K L
+"#,
+    )
+    .unwrap();
+    catalog::create_physical_file(&mut client, &lib, &pf)
+        .await
+        .unwrap();
+    let rec = |v: &[(&str, &str)]| -> rla::Record {
+        v.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let mut f = open(&client, &lib, "GN241P").await;
+    for (k, t) in [
+        ("1", "One"),
+        ("2", "Two"),
+        ("3", "Three"),
+        ("4", "Four"),
+        ("5", "Five"),
+        ("6", "Six"),
+    ] {
+        f.write(&client, &rec(&[("K", k), ("T", t)])).await.unwrap();
+    }
+    let mut f = open(&client, &lib, "GN242P").await;
+    for (g, l, t) in [
+        ("1", "1", "One one"),
+        ("1", "2", "One two"),
+        ("1", "3", "One three"),
+        ("2", "1", "Two one"),
+    ] {
+        f.write(&client, &rec(&[("G", g), ("L", l), ("T", t)]))
+            .await
+            .unwrap();
+    }
+
+    // Job A: the test's own session, which holds a record and deletes it.
+    let a = runtime::connect_db(&url).await.unwrap();
+    runtime::job_session(
+        &a,
+        Some(&format!("000051/QSECOFR/A{lib}")),
+        std::time::Duration::from_millis(5000),
+    )
+    .await
+    .unwrap();
+    // Job B: the capture's program, by mode (its data area notes as DSPLY).
+    let b_job = format!("000052/QSECOFR/B{lib}");
+    let b_241 = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-f GN241P usage(*update) keyed;
+dcl-s kv zoned(3 : 0);
+dcl-c MODE '@M@';
+select;
+when MODE = 'R';
+  setll *loval GN241P;
+  read(e) GN241P;
+  show('R1');
+  read(e) GN241P;
+  show('R2');
+  unlock GN241P;
+  kv = 2;
+  chain(e) kv GN241P;
+  show('C2');
+when MODE = 'C';
+  kv = 3;
+  chain(e) kv GN241P;
+  show('C3');
+when MODE = 'P';
+  setgt *hival GN241P;
+  readp(e) GN241P;
+  show('P1');
+  readp(e) GN241P;
+  show('P2');
+endsl;
+*inlr = *on;
+
+dcl-proc show;
+  dcl-pi *n;
+    lbl char(2) const;
+  end-pi;
+  dcl-s s varchar(40);
+  if %error;
+    s = 'status ' + %char(%status(GN241P));
+  elseif lbl = 'C2' or lbl = 'C3';
+    if %found(GN241P);
+      s = 'found ' + %char(K);
+    else;
+      s = 'notfound';
+    endif;
+  elseif %eof(GN241P);
+    s = 'eof';
+  else;
+    s = %char(K);
+  endif;
+  dsply (lbl + ':' + s);
+end-proc;
+"#;
+    let b_242 = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-f GN242P usage(*update) keyed;
+dcl-s kg zoned(3 : 0) inz(1);
+dcl-c MODE '@M@';
+select;
+when MODE = 'E';
+  setll kg GN242P;
+  reade(e) kg GN242P;
+  show('E1');
+  reade(e) kg GN242P;
+  show('E2');
+when MODE = 'Q';
+  setgt kg GN242P;
+  readpe(e) kg GN242P;
+  show('Q1');
+when MODE = 'X';
+  setll kg GN242P;
+  reade(e) kg GN242P;
+  show('X1');
+endsl;
+*inlr = *on;
+
+dcl-proc show;
+  dcl-pi *n;
+    lbl char(2) const;
+  end-pi;
+  dcl-s s varchar(40);
+  if %error;
+    s = 'status ' + %char(%status(GN242P));
+  elseif %eof(GN242P);
+    s = 'eof';
+  else;
+    s = %char(G) + '-' + %char(L);
+  endif;
+  dsply (lbl + ':' + s);
+end-proc;
+"#;
+    // A holds the record with KEY in FILE; B runs MODE and, once its
+    // session waits for A's lock, A deletes the record and releases it.
+    let race = |file: &'static str,
+                key: &'static [&'static str],
+                src: &'static str,
+                mode: &'static str| {
+        let (url, lib, a, b_job) = (url.clone(), lib.clone(), &a, b_job.clone());
+        let source = src.replace("@M@", mode);
+        let name = format!("RACE{}{mode}", &file[4..5]);
+        async move {
+            let (mut fa, lock_name) = {
+                let f = catalog::resolve_file(a, std::slice::from_ref(&lib), file)
+                    .await
+                    .unwrap();
+                let (l, pf) = catalog::physical_file_of(a, &f.library, &f.file.name)
+                    .await
+                    .unwrap();
+                let name = format!("{l}/{pf}");
+                (rla::OpenFile::new(f).for_update(name.clone()), name)
+            };
+            let r = fa.chain(a, &k(key)).await.unwrap();
+            let rrn: i64 = r.rrn.unwrap();
+            assert!(fa.lock_after_read(a, r, true, None).await.unwrap().found);
+            let b_job_b = b_job.clone();
+            let lib_b = lib.clone();
+            let b = tokio::spawn(async move {
+                rpg::call(
+                    &url,
+                    vec![lib_b],
+                    "QSECOFR".into(),
+                    Some(b_job_b),
+                    None,
+                    None,
+                    name,
+                    source,
+                    vec![],
+                )
+                .await
+            });
+            // B's session waits for A's lock on that record (pg_locks: the
+            // advisory lock rla takes, on the file's name and the record's
+            // relative record number).
+            let mut waiting = false;
+            for _ in 0..400 {
+                let n: i64 = a
+                    .query_one(
+                        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity s ON s.pid = l.pid
+                          WHERE s.application_name = $1 AND NOT l.granted
+                            AND l.locktype = 'advisory' AND l.objsubid = 2
+                            AND l.classid = hashtext($2)::oid
+                            AND l.objid = ($3::bigint)::int::oid",
+                        &[&b_job, &lock_name, &rrn],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if n > 0 {
+                    waiting = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(
+                waiting,
+                "job B never waited for job A's lock ({file} {mode})"
+            );
+            fa.delete(a).await.unwrap();
+            fa.release(a).await.unwrap();
+            let r = b.await.unwrap().unwrap();
+            assert!(r.error.is_none(), "{:?}", r.error);
+            r.messages
+        }
+    };
+    assert_eq!(
+        race("GN241P", &["2"], b_241, "R").await,
+        ["R1:1", "R2:3", "C2:notfound"]
+    );
+    assert_eq!(race("GN241P", &["3"], b_241, "C").await, ["C3:notfound"]);
+    assert_eq!(race("GN241P", &["5"], b_241, "P").await, ["P1:6", "P2:4"]);
+    assert_eq!(
+        race("GN242P", &["1", "2"], b_242, "E").await,
+        ["E1:1-1", "E2:1-3"]
+    );
+    assert_eq!(race("GN242P", &["1", "3"], b_242, "Q").await, ["Q1:1-1"]);
+    assert_eq!(race("GN242P", &["1", "1"], b_242, "X").await, ["X1:eof"]);
+}
+
 #[tokio::test]
 async fn unique_file_rejects_duplicate_key_and_numeric_overflow() {
     let url = require_db!();
