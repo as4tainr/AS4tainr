@@ -100,6 +100,10 @@ pub struct OpenFile {
     /// The key used by the last SETLL/SETGT/CHAIN, for READE/READPE with no
     /// search argument.
     last_key: Option<Vec<String>>,
+    /// The direction (forward) and key of the READE or READPE that read
+    /// the last record, while the reads go on with them: one whose next
+    /// record has another key then leaves the file on its last record.
+    equal_run: Option<(bool, Vec<String>)>,
     /// The record the next UPDATE/DELETE acts on.
     current_rrn: Option<i64>,
     eof: bool,
@@ -200,6 +204,7 @@ impl OpenFile {
             file,
             pos: Position::Start,
             last_key: None,
+            equal_run: None,
             current_rrn: None,
             eof: false,
             equal: false,
@@ -589,27 +594,83 @@ impl OpenFile {
             self.current_rrn = None;
             return Ok(ReadResult::none());
         };
-        let mut where_ = pos;
+        let order = self.order_by(&dir);
+        let forward = matches!(dir, Dir::Forward);
         if let Some(k) = &equal_key {
-            where_ = format!("{where_} AND {}", self.key_cond(k, "=", &mut params, None)?);
+            return self
+                .read_equal_dir(client, forward, k, &pos, &order, params)
+                .await;
         }
-        let row = self
-            .fetch_one(client, &where_, &self.order_by(&dir), &params)
-            .await?;
+        self.equal_run = None;
+        let where_ = pos;
+        let row = self.fetch_one(client, &where_, &order, &params).await?;
         // Where the file is under an end of file: past the last record
-        // read for READ and READP, on it for READE and READPE.
-        let under = match (&equal_key, &dir) {
-            (None, Dir::Forward) => Position::End,
-            (None, Dir::Backward) => Position::Start,
-            (Some(_), _) => self.pos.clone(),
+        // read.
+        let under = if forward {
+            Position::End
+        } else {
+            Position::Start
         };
         Ok(self.land(row, under))
+    }
+
+    /// READE and READPE: the next record (or the one before), when its key
+    /// is the search argument; else end of file (ILE RPG Reference, "READE
+    /// (Read Equal Key)", IBM i 7.5,
+    /// https://www.ibm.com/docs/en/ssw_ibm_i_75/rzasd/zzreade.htm, read
+    /// 2026-12-12: READE "retrieves the next sequential record [...] if the
+    /// key of the record matches the search argument"; else "an EOF
+    /// condition occurs, and the record is not returned to the program"). A
+    /// record further on with that key is not looked for, and the record
+    /// whose key differs is passed: a read after a CHAIN that finds no
+    /// record goes on after it. Following READEs (or READPEs) of the same
+    /// key that read records leave the file on the last one instead. No
+    /// record left: the file stays on the last record read. PUB400, IBM i
+    /// 7.5, 2026-12-12 (tools/golden/native240 n240_re: just opened, READE
+    /// of key 2 with 1 1 next is end of file, then CHAIN 0 and READ read
+    /// 1 2; after READEs of key 1 reached 2 1, CHAIN 0 and READ read 2 1).
+    async fn read_equal_dir(
+        &mut self,
+        client: &Client,
+        forward: bool,
+        key: &[String],
+        pos: &str,
+        order: &str,
+        mut params: Vec<String>,
+    ) -> Result<ReadResult> {
+        let eq = self.key_cond(key, "=", &mut params, None)?;
+        let sql = format!(
+            "SELECT {}, coalesce({eq}, false) FROM {} AS t WHERE {pos} ORDER BY {order} LIMIT 1",
+            self.select_list(),
+            self.file.table()
+        );
+        let rows = client.query_typed(&sql, &as_text(&params)).await?;
+        let run = std::mem::take(&mut self.equal_run);
+        let Some(row) = rows.first() else {
+            return Ok(self.land(None, self.pos.clone()));
+        };
+        let matches: bool = row.get(self.file.file.fields.len() + 2);
+        let (rec, rrn) = self.row_to_record(row);
+        if matches {
+            self.equal_run = Some((forward, key.to_vec()));
+            return Ok(self.land(Some((rec, rrn)), Position::Start));
+        }
+        let under = if run.as_ref().is_some_and(|(f, k)| *f == forward && k == key) {
+            self.pos.clone()
+        } else {
+            Position::AtRecord {
+                keys: self.record_keys(&rec),
+                rrn,
+            }
+        };
+        Ok(self.land(None, under))
     }
 
     // ---- positioning --------------------------------------------------
 
     /// SETLL. An empty key means *LOVAL. Returns %EQUAL.
     pub async fn setll(&mut self, client: &Client, key: &[String]) -> Result<bool> {
+        self.equal_run = None;
         self.current_rrn = None;
         self.eof = false;
         if key.is_empty() {
@@ -631,6 +692,7 @@ impl OpenFile {
 
     /// SETGT. An empty key means *HIVAL.
     pub async fn setgt(&mut self, _client: &Client, key: &[String]) -> Result<bool> {
+        self.equal_run = None;
         self.current_rrn = None;
         self.eof = false;
         self.equal = false;
@@ -647,6 +709,7 @@ impl OpenFile {
     // ---- reads ----------------------------------------------------------
 
     pub async fn chain(&mut self, client: &Client, key: &[String]) -> Result<ReadResult> {
+        self.equal_run = None;
         if key.is_empty() {
             bail!("CHAIN needs a search argument");
         }
@@ -689,6 +752,7 @@ impl OpenFile {
     }
 
     pub async fn read(&mut self, client: &Client) -> Result<ReadResult> {
+        self.equal_run = None;
         self.read_dir(client, Dir::Forward, None).await
     }
 
