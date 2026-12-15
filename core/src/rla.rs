@@ -64,7 +64,13 @@ enum Position {
     /// (2026-11-23) and READPE (2026-11-17); after READ's, READP's
     /// and READPE's, each of READ, READP, READE and READPE
     /// (tools/golden/native238 n238_rd, 2026-12-12).
-    Ended,
+    ///
+    /// It holds where the file is under the end of file, which a CHAIN
+    /// that finds no record goes back to (PUB400, IBM i 7.5, 2026-12-12,
+    /// tools/golden/native240 n240_re): after READ's end of file, the end;
+    /// after READP's, the start; after READE or READPE found no more
+    /// records, the last record read.
+    Ended(Box<Position>),
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -504,7 +510,7 @@ impl OpenFile {
             (Position::Start, Dir::Forward) | (Position::End, Dir::Backward) => Some("TRUE".into()),
             (Position::Start, Dir::Backward)
             | (Position::End, Dir::Forward)
-            | (Position::Ended, _) => None,
+            | (Position::Ended(_), _) => None,
             (Position::BeforeKey(p), Dir::Forward) => Some(self.key_cond(p, ">=", params, None)?),
             (Position::BeforeKey(p), Dir::Backward) => Some(self.key_cond(p, "<", params, None)?),
             (Position::AfterKey(p), Dir::Forward) => Some(self.key_cond(p, ">", params, None)?),
@@ -545,8 +551,8 @@ impl OpenFile {
 
     /// A read's outcome: on the record found, or end of file
     /// (`Position::Ended`: no read goes on until the file is positioned
-    /// again).
-    fn land(&mut self, found: Option<(Record, i64)>) -> ReadResult {
+    /// again), with the file at `under` beneath it.
+    fn land(&mut self, found: Option<(Record, i64)>, under: Position) -> ReadResult {
         match found {
             Some((rec, rrn)) => {
                 self.pos = Position::AtRecord {
@@ -563,7 +569,7 @@ impl OpenFile {
                 }
             }
             None => {
-                self.pos = Position::Ended;
+                self.pos = Position::Ended(Box::new(under));
                 self.current_rrn = None;
                 self.eof = true;
                 ReadResult::none()
@@ -590,7 +596,14 @@ impl OpenFile {
         let row = self
             .fetch_one(client, &where_, &self.order_by(&dir), &params)
             .await?;
-        Ok(self.land(row))
+        // Where the file is under an end of file: past the last record
+        // read for READ and READP, on it for READE and READPE.
+        let under = match (&equal_key, &dir) {
+            (None, Dir::Forward) => Position::End,
+            (None, Dir::Backward) => Position::Start,
+            (Some(_), _) => self.pos.clone(),
+        };
+        Ok(self.land(row, under))
     }
 
     // ---- positioning --------------------------------------------------
@@ -644,11 +657,23 @@ impl OpenFile {
             .await?;
         self.last_key = Some(key.to_vec());
         let r = match row {
-            Some(found) => self.land(Some(found)),
+            Some(found) => self.land(Some(found), Position::Start),
             None => {
-                // Not found: no current record. A following READ starts at
-                // the key position, which matches what programs rely on.
-                self.pos = Position::BeforeKey(key.to_vec());
+                // Not found: no current record, and the file stays where
+                // it was (under an end of file, where the file is beneath
+                // it), so a read goes on from there. ILE RPG says the file
+                // must be positioned again first ("CHAIN (Random Retrieval
+                // from a File)", IBM i 7.5,
+                // https://www.ibm.com/docs/en/ssw_ibm_i_75/rzasd/zzchain.htm,
+                // read 2026-12-12); a read without it goes on from where
+                // the file was, not from the key (PUB400, IBM i 7.5,
+                // 2026-12-12, tools/golden/native238 n238_rd case F,
+                // native239 n239_ch, native240 n240_re: on 3 1, CHAIN 0 then
+                // READ is end of file; just opened, CHAIN 0 then READ reads
+                // 1 1).
+                if let Position::Ended(under) = &self.pos {
+                    self.pos = (**under).clone();
+                }
                 self.current_rrn = None;
                 ReadResult {
                     found: false,
