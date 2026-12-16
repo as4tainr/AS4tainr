@@ -1,0 +1,26 @@
+# Reads by key (READE, READPE) that wait for a record another job holds,
+# and that job then deletes the record. Job A (GN242A, submitted) reads a
+# record for update, waits 15 seconds and deletes it; meanwhile job B
+# (GN242B, this job) reads by key on rows (group line) 1 1, 1 2, 1 3, 2 1:
+# E, a READE that meets 1 2; Q, a READPE from the end of group 1 that
+# meets 1 3; X, a READE that meets 1 1, the last of group 1. The file waits
+# 60 seconds for a record (WAITRCD). One batch, one connection.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/delete-race-key.txt -f tools/golden/delete-race-key -T 300
+n242_src|!system -q "DLTF FILE(@LIB@/GN242P)"; system -q "DLTF FILE(@LIB@/GN242SRC)"; system -q "CRTSRCPF FILE(@LIB@/GN242SRC) RCDLEN(92)"; system -q "ADDPFM FILE(@LIB@/GN242SRC) MBR(GN242P) SRCTYPE(PF)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn242p.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN242SRC.FILE/GN242P.MBR') MBROPT(*REPLACE)"
+n242_crtpf|!system -s "CRTPF FILE(@LIB@/GN242P) SRCFILE(@LIB@/GN242SRC) WAITRCD(60)"
+n242_rows|RUNSQL SQL('INSERT INTO @LIB@/GN242P VALUES(1, 1, ''One one''), (1, 2, ''One two''), (1, 3, ''One three''), (2, 1, ''Two one'')') COMMIT(*NONE)
+n242_dta|!system -q "DLTDTAARA DTAARA(@LIB@/GN242D)"; system -q "DLTDTAARA DTAARA(@LIB@/GN242E)"; system "CRTDTAARA DTAARA(@LIB@/GN242D) TYPE(*CHAR) LEN(60)"; system "CRTDTAARA DTAARA(@LIB@/GN242E) TYPE(*CHAR) LEN(200)"
+n242_crt|!system -q "DLTPGM PGM(@LIB@/GN242A)"; system -q "DLTPGM PGM(@LIB@/GN242B)"; system "CRTBNDRPG PGM(@LIB@/GN242A) SRCSTMF('@HOME@/gld/gn242a.rpgle')"; system "CRTBNDRPG PGM(@LIB@/GN242B) SRCSTMF('@HOME@/gld/gn242b.rpgle')"
+n242_e_sbm|!system "CHGDTAARA DTAARA(@LIB@/GN242D) VALUE(' ')"; system "CHGDTAARA DTAARA(@LIB@/GN242E) VALUE(' ')"; system "SBMJOB CMD(CALL PGM(@LIB@/GN242A) PARM('@LIB@/GN242P' '001' '002' '015' '@LIB@/GN242D')) JOB(GN242AE)"
+n242_e_lock|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *locked*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n242_e_read|!system "CALL PGM(@LIB@/GN242B) PARM('@LIB@/GN242P' 'E' '@LIB@/GN242E')"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242E', '@LIB@')) X\""
+n242_e_end|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *delete*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT G, L, T FROM @LIB@.GN242P ORDER BY G, L\""
+n242_q_sbm|!system "CHGDTAARA DTAARA(@LIB@/GN242D) VALUE(' ')"; system "CHGDTAARA DTAARA(@LIB@/GN242E) VALUE(' ')"; system "SBMJOB CMD(CALL PGM(@LIB@/GN242A) PARM('@LIB@/GN242P' '001' '003' '015' '@LIB@/GN242D')) JOB(GN242AQ)"
+n242_q_lock|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *locked*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n242_q_read|!system "CALL PGM(@LIB@/GN242B) PARM('@LIB@/GN242P' 'Q' '@LIB@/GN242E')"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242E', '@LIB@')) X\""
+n242_q_end|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *delete*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT G, L, T FROM @LIB@.GN242P ORDER BY G, L\""
+n242_x_sbm|!system "CHGDTAARA DTAARA(@LIB@/GN242D) VALUE(' ')"; system "CHGDTAARA DTAARA(@LIB@/GN242E) VALUE(' ')"; system "SBMJOB CMD(CALL PGM(@LIB@/GN242A) PARM('@LIB@/GN242P' '001' '001' '015' '@LIB@/GN242D')) JOB(GN242AX)"
+n242_x_lock|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *locked*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"
+n242_x_read|!system "CALL PGM(@LIB@/GN242B) PARM('@LIB@/GN242P' 'X' '@LIB@/GN242E')"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242E', '@LIB@')) X\""
+n242_x_end|!i=0; while [ $i -lt 40 ]; do v=$(/QOpenSys/usr/bin/qsh -c "db2 \"SELECT DATA_AREA_VALUE FROM TABLE(QSYS2.DATA_AREA_INFO('GN242D', '@LIB@')) X\""); case "$v" in *delete*|*chain*|*notfound*) break;; esac; sleep 3; i=$((i+1)); done; echo "$v"; /QOpenSys/usr/bin/qsh -c "db2 \"SELECT G, L, T FROM @LIB@.GN242P ORDER BY G, L\""
+n242_cleanup|!system "DLTF FILE(@LIB@/GN242P)"; system "DLTF FILE(@LIB@/GN242SRC)"; system "DLTDTAARA DTAARA(@LIB@/GN242D)"; system "DLTDTAARA DTAARA(@LIB@/GN242E)"; system "DLTPGM PGM(@LIB@/GN242A)"; system "DLTPGM PGM(@LIB@/GN242B)"

@@ -1,0 +1,6 @@
+     A* A keyed physical file whose records another job locks and deletes.
+     A                                      UNIQUE
+     A          R GN241R
+     A            K              3S 0
+     A            T             10A
+     A          K K
