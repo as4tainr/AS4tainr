@@ -1182,7 +1182,11 @@ impl<'a> Machine<'a> {
             return Ok(v);
         }
         match self.type_of(other) {
-            Some(t) if t.is_numeric() && !matches!(t, DType::Float(_)) => {
+            // A date field compares with its first or last date (data::store).
+            Some(t)
+                if (t.is_numeric() && !matches!(t, DType::Float(_)))
+                    || matches!(t, DType::Date(_)) =>
+            {
                 let mut b = t.initial();
                 data::store(&t, &v, &mut b, Fit::Strict { half_adjust: false }, false)?;
                 data::load(&t, &b)
