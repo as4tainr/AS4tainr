@@ -1109,6 +1109,25 @@ fn eval(e: &Expr, vars: &HashMap<String, Var>) -> Result<Value> {
     })
 }
 
+/// A decimal as a character variable of length `n` gets it: right-aligned
+/// and padded with leading zeros, its decimal point kept, '-' leftmost
+/// when negative; longer than `n` when it does not fit.
+fn dec_char_text(d: &Decimal, n: usize) -> String {
+    let neg = d.is_sign_negative() && !d.is_zero();
+    let t = d.abs().to_string();
+    let room = n.saturating_sub(usize::from(neg));
+    let t = if t.len() < room {
+        format!("{}{t}", "0".repeat(room - t.len()))
+    } else {
+        t
+    };
+    if neg {
+        format!("-{t}")
+    } else {
+        t
+    }
+}
+
 /// Store a value in a variable: character values are padded or
 /// truncated to its length; decimals are truncated to its decimal
 /// positions and must fit its digits.
@@ -1121,22 +1140,7 @@ fn assign(name: &str, var: &mut Var, v: Value) -> Result<()> {
                 // leading zeros, its decimal point kept, '-' leftmost
                 // when negative (123 of a *DEC (5 2) in *CHAR 6 is
                 // '123.00').
-                Value::Dec(d) => {
-                    let neg = d.is_sign_negative() && !d.is_zero();
-                    let t = d.abs().to_string();
-                    let n = var.len as usize;
-                    let room = n.saturating_sub(usize::from(neg));
-                    let t = if t.len() < room {
-                        format!("{}{t}", "0".repeat(room - t.len()))
-                    } else {
-                        t
-                    };
-                    if neg {
-                        format!("-{t}")
-                    } else {
-                        t
-                    }
-                }
+                Value::Dec(d) => dec_char_text(&d, var.len as usize),
                 other => other.as_char()?,
             };
             let n = var.len as usize;
@@ -3252,6 +3256,17 @@ fn change(ins: &Ins, vars: &mut HashMap<String, Var>) -> Result<()> {
             let var = vars
                 .get_mut(name)
                 .ok_or_else(|| anyhow!("CPD0727: Variable {name} is not declared."))?;
+            // A decimal too long for a character variable: an escape
+            // message, the variable unchanged (tools/golden/chgvar-dec-short.txt
+            // n235_cl, PUB400, IBM i 7.5, 2026-11-27: -12.5 of a *DEC (7 2)
+            // into a *CHAR 4 is CPF0819).
+            if let (VarType::Char, Value::Dec(d)) = (&var.ty, &v) {
+                let n = var.len as usize;
+                let t = dec_char_text(d, n);
+                if t.chars().count() > n {
+                    bail!("CPF0819: The value {t} does not fit in {name}, a character variable of length {n}.");
+                }
+            }
             assign(name, var, v)?;
             Ok(())
         }
