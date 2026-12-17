@@ -2781,7 +2781,7 @@ impl<'a> Machine<'a> {
 
     // ---- data areas (IN, OUT; ILE RPG Reference) ------------------------
 
-    fn data_area(&mut self, input: bool, lock: bool, field: &str) -> Result<()> {
+    fn data_area(&mut self, input: bool, lock: bool, field: &str, auto: bool) -> Result<()> {
         let name = self
             .prog
             .dtaaras
@@ -2874,6 +2874,30 @@ impl<'a> Machine<'a> {
                 "*DTAARA",
                 crate::authority::Aut::Change,
             ))?;
+            // OUT needs the data area locked by the job: IN *LOCK in this
+            // program, or kept from an earlier call that returned with LR
+            // off (a lock the job holds otherwise, ALCOBJ in any state, is
+            // taken as held too: not captured). Otherwise status 00412, and the data area keeps its value (PUB400, IBM i 7.5,
+            // 2026-11-21, tools/golden/dtaara-unlock.txt n192_unlock: OUT(E)
+            // after UNLOCK sets %ERROR and status 412). Not the write of a
+            // data area data structure when the program ends, which is
+            // unchanged.
+            let locked = auto || held || {
+                let t = crate::objlock::Target {
+                    library: d.library.clone(),
+                    name: d.name.clone(),
+                    objtype: "*DTAARA".into(),
+                };
+                let owner = self.io.job_key.clone();
+                self.block(crate::objlock::holds(client, &t, &owner))?
+            };
+            if !locked {
+                bail!(
+                    "RNX0412: Data area {} in library {} is not locked: OUT needs it locked with IN *LOCK.",
+                    d.name,
+                    crate::qtemp::logical(&d.library)
+                );
+            }
             let v = self.eval(&Expr::name(field))?;
             let text = match v {
                 Value::Num(n) => n.to_string(),
@@ -2992,7 +3016,7 @@ impl<'a> Machine<'a> {
             if name == "*LDA" {
                 self.local_data_area(start, ds)?;
             } else {
-                self.data_area(start, start, ds)?;
+                self.data_area(start, start, ds, true)?;
             }
         }
         Ok(())
@@ -4065,7 +4089,7 @@ impl<'a> Machine<'a> {
                     vec![target]
                 };
                 for field in fields {
-                    self.data_area(code == "IN", lock, &field)?;
+                    self.data_area(code == "IN", lock, &field, false)?;
                 }
             }
             "XML-INTO" | "DATA-INTO" => {
