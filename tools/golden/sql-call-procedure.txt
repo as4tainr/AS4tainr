@@ -1,0 +1,5 @@
+# Captures: CALL of SQL procedures (one batch).
+# gn75sql.rpgle named the library it ran in; it is written MYLIB here.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-call-procedure.txt -f tools/golden/sql-call-procedure
+n75_crt_sql|!system "CRTSQLRPGI OBJ(@LIB@/GN75SQL) SRCSTMF('@HOME@/gld/gn75sql.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n75_sql|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN75SQL)"; cat gn1.out; rm -f gn1.out
