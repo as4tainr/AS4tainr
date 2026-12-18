@@ -1,0 +1,5 @@
+# Captures: embedded SQL with no host variables (one batch).
+# gn69sql.rpgle named the library it ran in; it is written MYLIB here.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-static.txt -f tools/golden/sql-static
+n69_crt_sql|!system "CRTSQLRPGI OBJ(@LIB@/GN69SQL) SRCSTMF('@HOME@/gld/gn69sql.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n69_sql|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN69SQL)"; cat gn1.out; rm -f gn1.out
