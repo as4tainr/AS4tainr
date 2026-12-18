@@ -1,0 +1,5 @@
+# Captures: a CHAR host variable in a VARCHAR column, a concatenation and a
+# LIKE pattern; SUBSTR of a VARCHAR compared with a shorter constant (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-char-padding.txt -f tools/golden/sql-char-padding
+n236_crt|!system -q "DLTPGM PGM(@LIB@/GN236CHR)"; system "CRTSQLRPGI OBJ(@LIB@/GN236CHR) SRCSTMF('@HOME@/gld/gn236chr.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n236_chr|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN236CHR)"; cat gn1.out; rm -f gn1.out
