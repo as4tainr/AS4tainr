@@ -808,13 +808,57 @@ impl Machine<'_> {
                         i = k;
                     }
                 }
-                out.push_str(&self.host_literal(&name, ind.as_deref())?);
+                // CHAR(:v): the variable's SQL type gives the length.
+                let alone = ind.is_none()
+                    && cs[i..].iter().find(|c| !c.is_whitespace()) == Some(&')')
+                    && crate::sql::char_call_open(&out);
+                let typed = if alone {
+                    self.typed_number(&name)?
+                } else {
+                    None
+                };
+                match typed {
+                    Some(t) => out.push_str(&t),
+                    None => out.push_str(&self.host_literal(&name, ind.as_deref())?),
+                }
                 continue;
             }
             out.push(c);
             i += 1;
         }
         Ok(out)
+    }
+
+    /// A numeric host variable with its SQL type, for CHAR(:v): CHAR of
+    /// an int(5) is 6 long, of an int(20) 20, of a packed or zoned (p, s)
+    /// p + 2 (golden capture tools/golden/sql-char-of-host-variables.txt
+    /// nhx_run, PUB400, IBM i 7.5, 2026-12-19: "I5 0 [-21   ] 6", "I20 0
+    /// [-21                 ] 20", "P70 0 [21       ] 9", "P72 0
+    /// [-2.50    ] 9", "Z51 0 [3.5    ] 7": an int(5) is a SMALLINT, an
+    /// int(20) a BIGINT, packed and zoned are DECIMAL and NUMERIC). Only
+    /// there: elsewhere a typed value would change PostgreSQL's choice of
+    /// function (SUBSTR(x, :p, 1) takes integers).
+    fn typed_number(&mut self, name: &str) -> Result<Option<String>> {
+        let targets = self.host_targets(name)?;
+        let [t] = targets.as_slice() else {
+            return Ok(None);
+        };
+        let ty = match self.type_of(t) {
+            Some(super::data::DType::Int(5)) => "SMALLINT".to_string(),
+            Some(super::data::DType::Int(20)) => "BIGINT".to_string(),
+            Some(super::data::DType::Packed(p, s)) if (1..=63).contains(&p) && s <= p => {
+                format!("DECIMAL({p}, {s})")
+            }
+            Some(super::data::DType::Zoned(p, s)) if (1..=63).contains(&p) && s <= p => {
+                format!("NUMERIC({p}, {s})")
+            }
+            _ => return Ok(None),
+        };
+        let v = self.eval(t)?;
+        if !matches!(v, Value::Num(_)) {
+            return Ok(None);
+        }
+        Ok(Some(format!("CAST({} AS {ty})", literal(&v)?)))
     }
 
     /// Values of a row into host variables (and their indicators).

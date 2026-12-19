@@ -1,0 +1,4 @@
+# Captures: CHAR of RPG host variables of each numeric type (int 5, 10, 20, packed 7,0 and 7,2, zoned 5,1) and its LENGTH; the division by 2 of an int(10) and of a packed(7,0) host variable, and CHAR of the latter (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-char-of-host-variables.txt -f tools/golden/sql-char-of-host-variables
+nhx_crt|!system -q "DLTPGM PGM(@LIB@/GNCHHV)"; system "CRTSQLRPGI OBJ(@LIB@/GNCHHV) SRCSTMF('@HOME@/gld/gnchhv.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+nhx_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNCHHV)"; cat gn1.out; rm -f gn1.out

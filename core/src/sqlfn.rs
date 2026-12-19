@@ -131,6 +131,31 @@ fn grants() -> String {
         "char(timestamp, text)",
         "char(text)",
         "char(text, integer)",
+        "fixed_char(smallint)",
+        "fixed_char(integer)",
+        "fixed_char(bigint)",
+        "fixed_char(numeric)",
+        "fixed_char(double precision)",
+        "fixed_char(real)",
+        "fixed_char(date)",
+        "fixed_char(time)",
+        "fixed_char(timestamp)",
+        "fixed_char(text)",
+        "fixed_char(interval)",
+        "char_padded(numeric, integer)",
+        "char_padded(smallint, integer)",
+        "char_padded(integer, integer)",
+        "char_padded(bigint, integer)",
+        "char_padded(double precision, integer)",
+        "char_padded(real, integer)",
+        "char_padded(date, integer)",
+        "char_padded(time, integer)",
+        "char_padded(timestamp, integer)",
+        "char_padded(text, integer)",
+        "char_padded(interval, integer)",
+        "length(bpchar)",
+        "length(text)",
+        "length(bytea)",
         "digits(numeric)",
         "digits(numeric, integer)",
         "digits(smallint)",
@@ -302,6 +327,75 @@ CREATE OR REPLACE FUNCTION as4tainr_svc.char(v text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT v $as4tainr$;
 CREATE OR REPLACE FUNCTION as4tainr_svc.char(v text, n integer) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT rpad(v, n) $as4tainr$;
+-- CHAR(value) as SQL writes it (sql.rs): CHAR of a SMALLINT, INTEGER or
+-- BIGINT is a fixed-length string, the digits padded with blanks to 6, 11
+-- and 20 characters (golden capture tools/golden/sql-char-length-and-compare.txt
+-- ncl_run, PUB400, IBM i 7.5, 2026-12-19: "LEN 0 10 3 11 6 20 9 7",
+-- "COL ... [-21   ]"). It is a bpchar, so it compares as Db2 compares a
+-- CHAR, with blanks added to the shorter string (ncl_run "EQ 0 1 1 1 1 1 1
+-- 0": CHAR(ID) = '7', '7' = CHAR(ID), = a CHAR(10) column, = '7    ' and
+-- not > '7'), and the bpchar operators of this file keep its blanks in a
+-- concatenation. The other types give what as4tainr_svc.char gives.
+-- as4tainr_svc.char itself is left as it was, for views made before.
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v smallint) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT CAST(rpad(CAST(v AS text), 6) AS bpchar) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v integer) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT CAST(rpad(CAST(v AS text), 11) AS bpchar) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v bigint) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT CAST(rpad(CAST(v AS text), 20) AS bpchar) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v numeric) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v double precision) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v real) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v date) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v time) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v timestamp) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+-- CHAR of a decimal whose type the translation knows (sql.rs): padded
+-- with blanks to its precision plus 2 (ncl_run "COL 0 [-2.50    ]
+-- [21     ]" for DECIMAL(7, 2) and NUMERIC(5, 0)), never cut shorter
+-- than its digits.
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v numeric, n integer) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
+  SELECT CAST(rpad(c, greatest(n, length(c))) AS bpchar)
+  FROM (SELECT as4tainr_svc.char(v) AS c) x $as4tainr$;
+-- A column the translation took for a decimal by its name that is of
+-- another type (a column of a derived table, of another file): CHAR of
+-- it as fixed_char gives it.
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v smallint, n integer) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v integer, n integer) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v bigint, n integer) RETURNS bpchar
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v double precision, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v real, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v date, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v time, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v timestamp, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v text, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.fixed_char(v) $as4tainr$;
+-- LENGTH of a fixed-length string counts its trailing blanks: LENGTH of a
+-- CHAR(10) column holding '7' is 10, of a VARCHAR holding '7' and two
+-- blanks 3 (ncl_run "LEN 0 10 3 ..."). PostgreSQL's length(bpchar) leaves
+-- the blanks out; concat keeps them.
+CREATE OR REPLACE FUNCTION as4tainr_svc.length(v bpchar) RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT CASE WHEN v IS NULL THEN NULL ELSE pg_catalog.length(concat(v)) END $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.length(v text) RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT pg_catalog.length(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.length(v bytea) RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT pg_catalog.length(v) $as4tainr$;
 -- Decimal division with Db2's scale (31 - p + s - s', worked out by
 -- sql.rs): the quotient to that many decimals, the rest cut off.
 CREATE OR REPLACE FUNCTION as4tainr_svc.ddiv(a numeric, b numeric, s integer) RETURNS numeric
@@ -736,6 +830,11 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$
       + CAST(extract(minute FROM j) AS numeric) * 100
       + CAST(extract(microseconds FROM j) AS numeric(20,6)) / 1000000) AS numeric(20,6)))
   FROM (SELECT justify_interval(CASE WHEN v < interval '0' THEN -v ELSE v END) AS j) x $as4tainr$;
+-- CHAR(value) of a duration, as SQL writes it (fixed_char above).
+CREATE OR REPLACE FUNCTION as4tainr_svc.fixed_char(v interval) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.char_padded(v interval, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
 -- TIMESTAMPDIFF(unit, duration): the duration (CHAR of a timestamp
 -- duration) in microseconds (1), seconds (2), minutes (4), hours (8), days
 -- (16), weeks (32), months (64), quarters (128) or years (256), estimated

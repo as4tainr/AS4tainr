@@ -7038,6 +7038,90 @@ dsply ('LOWER ' + %char(sqlcode) + ' ' + res);
     assert_eq!(r.messages, ["VALUES 0 TWO       !", "LOWER 0 one       !"]);
 }
 
+/// CHAR of a SMALLINT, INTEGER or BIGINT is a fixed-length string, the
+/// digits padded with blanks to 6, 11 and 20, which compares as a CHAR
+/// does, with blanks added to the shorter string, and keeps its blanks
+/// in a concatenation and a VARCHAR host variable; LENGTH of a CHAR
+/// value counts its blanks. Expected values: PUB400, IBM i 7.5,
+/// 2026-12-19 (tools/golden/sql-char-length-and-compare.txt ncl_run, the
+/// table made in QTEMP there and in the test library here, each line
+/// written to a stream file there and shown with DSPLY here): "EQ 0 1 1
+/// 1 1 1 1 0" without its fourth count (a VARCHAR column with trailing
+/// blanks, which as4tainr compares without padding: docs/fidelity-gaps.md),
+/// "LEN 0 10 3 11 6 20 ..." without the decimals' lengths, "COL ...
+/// [-21   ]", "R 0 [7] ... [7          ]" without the CASE, "VC 0
+/// [7          ] 11".
+#[tokio::test]
+async fn char_of_an_integer_is_fixed_length_and_compares_blank_padded() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s n1 int(10);
+dcl-s n2 int(10);
+dcl-s n3 int(10);
+dcl-s n4 int(10);
+dcl-s n5 int(10);
+dcl-s n6 int(10);
+dcl-s t1 varchar(40);
+dcl-s t2 varchar(40);
+dcl-s vc varchar(20);
+exec sql set option commit = *none;
+exec sql drop table LIB/GNCT;
+exec sql create table LIB/GNCT (id int, si smallint, bi bigint, c char(10),
+  v varchar(10));
+exec sql insert into LIB/GNCT values (7, -21, 123, '7', '7  ');
+exec sql select
+  (select count(*) from LIB/GNCT where char(id) = '7'),
+  (select count(*) from LIB/GNCT where '7' = char(id)),
+  (select count(*) from LIB/GNCT where char(id) = c),
+  (select count(*) from LIB/GNCT where c = char(id)),
+  (select count(*) from LIB/GNCT where char(id) = '7    '),
+  (select count(*) from LIB/GNCT where char(id) > '7')
+  into :n1, :n2, :n3, :n4, :n5, :n6 from sysibm.sysdummy1;
+dsply ('EQ ' + %char(sqlcode) + ' ' + %char(n1) + ' ' + %char(n2) + ' '
+    + %char(n3) + ' ' + %char(n4) + ' ' + %char(n5) + ' ' + %char(n6));
+exec sql select length(c), length(v), length(char(id)), length(char(si)),
+  length(char(bi)) into :n1, :n2, :n3, :n4, :n5 from LIB/GNCT;
+dsply ('LEN ' + %char(sqlcode) + ' ' + %char(n1) + ' ' + %char(n2) + ' '
+    + %char(n3) + ' ' + %char(n4) + ' ' + %char(n5));
+exec sql select '[' concat char(si) concat ']' into :t1 from LIB/GNCT;
+dsply ('COL ' + %char(sqlcode) + ' ' + t1);
+exec sql select '[' concat rtrim(char(id)) concat ']',
+  '[' concat coalesce(char(id), 'x') concat ']' into :t1, :t2 from LIB/GNCT;
+dsply ('R ' + %char(sqlcode) + ' ' + t1 + ' ' + t2);
+exec sql select char(id) into :vc from LIB/GNCT;
+dsply ('VC ' + %char(sqlcode) + ' [' + vc + '] ' + %char(%len(vc)));
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLCHRFX".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "EQ 0 1 1 1 1 1 0",
+            "LEN 0 10 3 11 6 20",
+            "COL 0 [-21   ]",
+            "R 0 [7] [7          ]",
+            "VC 0 [7          ] 11",
+        ]
+    );
+}
+
 /// Views, identity columns and ALTER TABLE (Db2 for i SQL Reference):
 /// an identity column GENERATED ALWAYS (START WITH 1000 INCREMENT BY 5)
 /// numbers rows 1000, 1005, ...; a record written by a program gets the
@@ -24986,6 +25070,174 @@ exec sql drop table LIB/GN74T;
             "INS3 0 3 INS2 0 2 INS0 -221 INS5 -221",
             "F 0/2/0:1n1,2 0/2/0:3n3,5 0/1/100:6n2,5",
             "END 100 TOO -221 1.25",
+        ]
+    );
+}
+
+/// CHAR of a numeric RPG host variable is a fixed-length string its SQL
+/// type's length: int(5) (SMALLINT) 6, int(10) (INTEGER) 11, int(20)
+/// (BIGINT) 20, packed and zoned (p, s) (DECIMAL, NUMERIC) p + 2.
+/// Expected values: PUB400, IBM i 7.5, 2026-12-19
+/// (tools/golden/sql-char-of-host-variables.txt nhx_run, each line
+/// written to a stream file there and shown with DSPLY here).
+#[tokio::test]
+async fn char_of_a_numeric_host_variable_is_its_sql_types_length() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s h5 int(5) inz(-21);
+dcl-s h10 int(10) inz(-21);
+dcl-s h20 int(20) inz(-21);
+dcl-s p70 packed(7:0) inz(21);
+dcl-s p72 packed(7:2) inz(-2.5);
+dcl-s z51 zoned(5:1) inz(3.5);
+dcl-s t varchar(60);
+dcl-s n int(10);
+exec sql set option commit = *none;
+exec sql values ('[' concat char(:h5) concat ']', length(char(:h5))) into :t, :n;
+dsply ('I5 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+exec sql values ('[' concat char(:h10) concat ']', length(char(:h10))) into :t, :n;
+dsply ('I10 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+exec sql values ('[' concat char(:h20) concat ']', length(char(:h20))) into :t, :n;
+dsply ('I20 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+exec sql values ('[' concat char(:p70) concat ']', length(char(:p70))) into :t, :n;
+dsply ('P70 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+exec sql values ('[' concat char(:p72) concat ']', length(char(:p72))) into :t, :n;
+dsply ('P72 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+exec sql values ('[' concat char(:z51) concat ']', length(char(:z51))) into :t, :n;
+dsply ('Z51 ' + %char(sqlcode) + ' ' + t + ' ' + %char(n));
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLHVTY".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "I5 0 [-21   ] 6",
+            "I10 0 [-21        ] 11",
+            "I20 0 [-21                 ] 20",
+            "P70 0 [21       ] 9",
+            "P72 0 [-2.50    ] 9",
+            "Z51 0 [3.5    ] 7",
+        ]
+    );
+}
+
+/// CHAR of a DECIMAL or NUMERIC column is a fixed-length string its
+/// precision plus 2 long. Expected values: PUB400, IBM i 7.5, 2026-12-19
+/// (tools/golden/sql-char-length-and-compare.txt ncl_run, the table made
+/// in QTEMP there and in the test library here, each line written to a
+/// stream file there and shown with DSPLY here: "LEN 0 ... 9 7", "COL 0
+/// [-2.50    ] [21     ] ...").
+#[tokio::test]
+async fn char_of_a_decimal_column_is_its_precision_plus_2_long() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s t1 varchar(40);
+dcl-s t2 varchar(40);
+dcl-s n1 int(10);
+dcl-s n2 int(10);
+exec sql set option commit = *none;
+exec sql drop table LIB/GNCD;
+exec sql create table LIB/GNCD (d decimal(7, 2), p numeric(5, 0));
+exec sql insert into LIB/GNCD values (-2.5, 21);
+exec sql select length(char(d)), length(char(p)) into :n1, :n2 from LIB/GNCD;
+dsply ('LEN ' + %char(sqlcode) + ' ' + %char(n1) + ' ' + %char(n2));
+exec sql select '[' concat char(d) concat ']', '[' concat char(p) concat ']'
+  into :t1, :t2 from LIB/GNCD;
+dsply ('COL ' + %char(sqlcode) + ' ' + t1 + ' ' + t2);
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLCHRDC".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["LEN 0 9 7", "COL 0 [-2.50    ] [21     ]",]);
+}
+
+/// CHAR of an SQL procedure's SMALLINT, INTEGER, BIGINT and DECIMAL(7, 2)
+/// variables is 6, 11, 20 and 9 long. Expected values: PUB400, IBM i 7.5,
+/// 2026-12-19 (tools/golden/sql-char-in-procedure-types.txt npv_run,
+/// "[-21   ][-21        ][-21                 ][-2.50    ]", without the
+/// VARCHAR variable set to CHAR of the INTEGER one, which as4tainr makes
+/// without its blanks: docs/fidelity-gaps.md; the procedure made there by
+/// a static CREATE PROCEDURE, here by EXECUTE IMMEDIATE; a bar after the
+/// value, which DSPLY would otherwise end at its last non-blank).
+#[tokio::test]
+async fn char_of_sql_procedure_variables_is_their_types_length() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s b varchar(120);
+dcl-s stmt varchar(600);
+exec sql set option commit = *none;
+// The procedure made by EXECUTE IMMEDIATE (the capture made it with a
+// static CREATE PROCEDURE).
+stmt = 'create or replace procedure LIB/GNCHPL (out b varchar(120)) '
+  + 'language sql begin '
+  + 'declare i smallint default -21; '
+  + 'declare j int default -21; '
+  + 'declare k bigint default -21; '
+  + 'declare d decimal(7, 2) default -2.5; '
+  + 'set b = ''['' concat char(i) concat ''][''  concat char(j) concat ''][''  '
+  + 'concat char(k) concat ''][''  '
+  + 'concat char(d) concat '']''; end';
+exec sql execute immediate :stmt;
+dsply ('CREATE ' + %char(sqlcode));
+exec sql call LIB/GNCHPL(:b);
+dsply ('CALL ' + %char(sqlcode) + ' ' + b + '|');
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLPLTY".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "CREATE 0",
+            "CALL 0 [-21   ][-21        ][-21                 ][-2.50    ]|",
         ]
     );
 }
