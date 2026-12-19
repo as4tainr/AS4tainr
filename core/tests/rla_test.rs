@@ -23265,6 +23265,108 @@ dsply %char(c);
     assert_eq!(rows, ["first", "second"]);
 }
 
+/// EXECUTE ... USING of a statement that was never prepared, with a USING
+/// host variable that holds packed data that is not valid: the host
+/// variable is read first, so it is a decimal data error (status 00907)
+/// that MONITOR catches, not SQLCODE -518. A valid value still gives -518.
+/// Source: golden capture tools/golden/sql-execute-unprepared.txt
+/// n97_execute (PUB400, IBM i 7.5, 2026-12-18): "E 907", "C -518 07003";
+/// the captured program wrote each line to a stream file, this one shows
+/// it with DSPLY.
+#[tokio::test]
+async fn execute_reads_its_using_values_before_the_statement() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-ds bad;
+  raw char(2) pos(1);
+  n packed(3:0) pos(1);
+end-ds;
+dcl-s line varchar(80);
+raw = x'FFFF';
+monitor;
+  exec sql execute s using :n;
+  line = 'C ' + %char(sqlcode) + ' ' + sqlstate;
+on-error;
+  line = 'E ' + %char(%status);
+endmon;
+dsply line;
+n = 5;
+exec sql execute s using :n;
+line = 'C ' + %char(sqlcode) + ' ' + sqlstate;
+dsply line;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "EXEUSE".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["E 907", "C -518 07003"]);
+}
+
+/// OPEN ... USING of a cursor whose statement was never prepared reads its
+/// host variables first, as EXECUTE does: one holding packed data that is
+/// not valid is status 00907, which MONITOR catches; a valid value then
+/// gives SQLCODE -514, SQLSTATE 26501. Source: golden capture
+/// tools/golden/sql-open-unprepared.txt nou_run (PUB400, IBM i 7.5,
+/// 2026-12-17): "E 907", "C -514 26501"; the captured program wrote each
+/// line to a stream file, this one shows it with DSPLY.
+#[tokio::test]
+async fn open_using_reads_its_values_before_the_statement() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-ds bad;
+  raw char(2) pos(1);
+  n packed(3:0) pos(1);
+end-ds;
+dcl-s line varchar(80);
+exec sql declare c cursor for s;
+raw = x'FFFF';
+monitor;
+  exec sql open c using :n;
+  line = 'C ' + %char(sqlcode) + ' ' + sqlstate;
+on-error;
+  line = 'E ' + %char(%status);
+endmon;
+dsply line;
+n = 5;
+exec sql open c using :n;
+line = 'C ' + %char(sqlcode) + ' ' + sqlstate;
+dsply line;
+*inlr = *on;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "OPNUSE".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["E 907", "C -514 26501"]);
+}
+
 /// CHGJOB and RTVJOBA (CL reference: SWS is eight characters 0, 1 or X,
 /// X leaving the switch as it is; DATFMT, DATSEP, INQMSGRPY and LOG
 /// level, severity and text; RTVJOBA returns them), %SWITCH (CL

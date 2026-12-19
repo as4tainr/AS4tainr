@@ -1,0 +1,4 @@
+# Captures: OPEN ... USING of a cursor whose statement was never prepared (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-open-unprepared.txt -f tools/golden/sql-open-unprepared
+nou_crt|!system -q "DLTPGM PGM(@LIB@/GNOPNUS)"; system "CRTSQLRPGI OBJ(@LIB@/GNOPNUS) SRCSTMF('@HOME@/gld/gnopnus.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+nou_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNOPNUS)"; cat gn1.out; rm -f gn1.out

@@ -238,6 +238,9 @@ pub(crate) fn sqlstate(code: i64) -> &'static str {
         // table (DB2 for i SQL Messages and Codes).
         -508 => "24504",
         -510 => "42828",
+        // OPEN of a cursor whose statement was never prepared (PUB400,
+        // tools/golden/sql-open-unprepared.txt nou_run: "C -514 26501").
+        -514 => "26501",
         -518 => "07003",
         -551 => "42501",
         -803 => "23505",
@@ -1051,13 +1054,18 @@ impl Machine<'_> {
                 return self.sql_change(&text);
             }
             "EXECUTE" => {
+                // The USING host variables are read first: one that holds
+                // data that is not valid is a decimal data error (00907)
+                // even when the statement was never prepared
+                // (tools/golden/sql-execute-unprepared.txt n97_execute,
+                // PUB400, IBM i 7.5, 2026-12-18).
+                let values = self.using_values(sql)?;
                 let text = self
                     .sql
                     .prepared
                     .get(second)
                     .cloned()
                     .ok_or_else(|| anyhow!("SQL0518: Statement {second} was not prepared."))?;
-                let values = self.using_values(sql)?;
                 let text = fill_markers(&text, &values)?;
                 if let Some(o) = self.sql_ddl(&text)? {
                     return Ok(o);
@@ -1487,13 +1495,19 @@ impl Machine<'_> {
         let query = match self.prog.cursors.get(&name).cloned() {
             Some(crate::rpg::program::Cursor::Select(q)) => self.bind_host(&q)?,
             Some(crate::rpg::program::Cursor::Prepared(s)) => {
-                let text = self
-                    .sql
-                    .prepared
-                    .get(&s)
-                    .cloned()
-                    .ok_or_else(|| anyhow!("SQL0518: Statement {s} was not prepared."))?;
+                // As EXECUTE, the USING host variables are read first (a
+                // decimal data error, 00907, before anything else); a
+                // statement never prepared is then SQLCODE -514, SQLSTATE
+                // 26501 (golden capture tools/golden/sql-open-unprepared.txt
+                // nou_run, PUB400, IBM i 7.5, 2026-12-17: "E 907",
+                // "C -514 26501").
                 let values = self.using_values(sql)?;
+                let Some(text) = self.sql.prepared.get(&s).cloned() else {
+                    return Ok(Outcome::error(
+                        -514,
+                        format!("SQL0514: The statement of cursor {name} was never prepared."),
+                    ));
+                };
                 fill_markers(&text, &values)?
             }
             None => {
