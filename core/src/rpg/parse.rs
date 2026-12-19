@@ -459,18 +459,31 @@ impl Lines<'_> {
                     pending.push(' ');
                     pending.push_str(&text);
                 }
-                // Statements end with ';' outside literals.
+                // Statements end with ';' outside literals; in embedded SQL,
+                // outside a compound statement's BEGIN ... END too.
                 loop {
-                    let mut quoted = false;
-                    let mut at = None;
-                    for (i, c) in pending.char_indices() {
-                        if c == '\'' {
-                            quoted = !quoted;
-                        } else if c == ';' && !quoted {
-                            at = Some(i);
-                            break;
+                    let sql = {
+                        let mut w = pending.split_whitespace();
+                        w.next().is_some_and(|x| x.eq_ignore_ascii_case("EXEC"))
+                            && w.next().is_some_and(|x| {
+                                x.get(..3).is_some_and(|x| x.eq_ignore_ascii_case("SQL"))
+                            })
+                    };
+                    let at = if sql {
+                        sql_statement_end(&pending)
+                    } else {
+                        let mut quoted = false;
+                        let mut at = None;
+                        for (i, c) in pending.char_indices() {
+                            if c == '\'' {
+                                quoted = !quoted;
+                            } else if c == ';' && !quoted {
+                                at = Some(i);
+                                break;
+                            }
                         }
-                    }
+                        at
+                    };
                     let Some(i) = at else { break };
                     let st = pending[..i].trim().to_string();
                     pending = pending[i + 1..].to_string();
@@ -3388,4 +3401,92 @@ mod corpus {
         }
         println!("parsed {ok}, failed {bad}");
     }
+}
+
+/// Where an embedded SQL statement in free form ends: its first ';' outside
+/// literals and outside the compound statements of an SQL routine's body
+/// (CREATE PROCEDURE ... BEGIN ... END; PUB400, IBM i 7.5, 2026-11-18: the
+/// SQL precompiler takes `exec sql create or replace procedure P (...)
+/// language sql begin set b = a * 2; set c = c concat '!'; end;`). The
+/// blocks follow the SQL control statements' syntax (Db2 for i SQL
+/// Reference, IBM i 7.5, "SQL control statements"): BEGIN ... END and
+/// CASE ... END CASE (or a CASE expression's END) open and close one;
+/// END IF, END LOOP, END WHILE, END FOR and END REPEAT close an IF or a
+/// loop, which hold statements but are not counted, as their END is
+/// always followed by their own word; BEGIN DECLARE SECTION and END
+/// DECLARE SECTION are not blocks. A word is never read past a ';'. Host
+/// variables and delimited identifiers are not words.
+fn sql_statement_end(text: &str) -> Option<usize> {
+    // Words and the ';'s outside literals, in order.
+    enum Tok {
+        Word(String),
+        End(usize),
+    }
+    // A host variable (`:name`, `:ds.name`) and a delimited identifier
+    // ("...") are not words: `:begin` opens no block.
+    let mut toks = Vec::new();
+    let mut quoted = false;
+    let mut delimited = false;
+    let mut host = false;
+    let mut word = String::new();
+    for (i, c) in text.char_indices() {
+        if c == '\'' && !delimited {
+            quoted = !quoted;
+        } else if c == '"' && !quoted {
+            delimited = !delimited;
+        }
+        let name = c.is_ascii_alphanumeric() || matches!(c, '_' | '#' | '@' | '$');
+        if host {
+            if name || c == '.' {
+                continue;
+            }
+            host = false;
+        }
+        let outside = !quoted && !delimited;
+        if outside && name {
+            word.push(c.to_ascii_uppercase());
+            continue;
+        }
+        if !word.is_empty() {
+            toks.push(Tok::Word(std::mem::take(&mut word)));
+        }
+        if outside && c == ':' {
+            host = true;
+        }
+        if outside && c == ';' {
+            toks.push(Tok::End(i));
+        }
+    }
+    let word_at = |k: usize| match toks.get(k) {
+        Some(Tok::Word(w)) => Some(w.as_str()),
+        _ => None,
+    };
+    let mut depth: usize = 0;
+    let mut k = 0;
+    while let Some(t) = toks.get(k) {
+        match t {
+            Tok::End(at) if depth == 0 => return Some(*at),
+            Tok::End(_) => {}
+            Tok::Word(w) => match w.as_str() {
+                "BEGIN"
+                    if word_at(k + 1) == Some("DECLARE") && word_at(k + 2) == Some("SECTION") =>
+                {
+                    k += 2
+                }
+                "BEGIN" | "CASE" => depth += 1,
+                "END" => match word_at(k + 1) {
+                    Some("IF" | "LOOP" | "WHILE" | "FOR" | "REPEAT") => k += 1,
+                    Some("DECLARE") if word_at(k + 2) == Some("SECTION") => k += 2,
+                    Some("CASE") => {
+                        depth = depth.saturating_sub(1);
+                        k += 1;
+                    }
+                    _ => depth = depth.saturating_sub(1),
+                },
+                _ => {}
+            },
+        }
+        k += 1;
+    }
+    None
 }

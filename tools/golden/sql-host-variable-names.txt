@@ -1,0 +1,4 @@
+# Captures: embedded SQL host variables named BEGIN and CASE (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-host-variable-names.txt -f tools/golden/sql-host-variable-names
+nhv_crt|!system -q "DLTPGM PGM(@LIB@/GNHVKW)"; system "CRTSQLRPGI OBJ(@LIB@/GNHVKW) SRCSTMF('@HOME@/gld/gnhvkw.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+nhv_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNHVKW)"; cat gn1.out; rm -f gn1.out
