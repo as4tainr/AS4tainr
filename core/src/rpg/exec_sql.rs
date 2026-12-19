@@ -1134,6 +1134,34 @@ impl Machine<'_> {
             &mut None,
             sql,
         )) {
+            // A table made in a library without the journal QSQJRN is not
+            // journaled: the warning +7905, SQLSTATE 01567 (golden capture
+            // tools/golden/sql-static.txt n69_sql, PUB400, IBM i 7.5, 2026-11-18:
+            // "CREATE 7905 01567 0"), as RUNSQLSTM's SQL7905; prepared and
+            // EXECUTE IMMEDIATE the same. A table in QTEMP ends with 0
+            // (tools/golden/sql-create-table-journal.txt n7d_run, 2026-12-17:
+            // "QTEMP 0 00000", "PREPARED 7905 01567", "IMMEDIATE 7905 01567").
+            Ok(Some(text))
+                if {
+                    let w: Vec<String> = sql
+                        .split_whitespace()
+                        .take(4)
+                        .map(|x| x.to_ascii_uppercase())
+                        .collect();
+                    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+                    matches!(
+                        w.as_slice(),
+                        ["CREATE", "TABLE", ..] | ["CREATE", "OR", "REPLACE", "TABLE", ..]
+                    ) && !text.ends_with(crate::ddl::JOURNALED)
+                        && !created_in_qtemp(&text)
+                } =>
+            {
+                Ok(Some(Outcome {
+                    code: 7905,
+                    state: "01567".into(),
+                    ..Outcome::ok(0)
+                }))
+            }
             Ok(Some(_)) => Ok(Some(Outcome::ok(0))),
             Ok(None) => Ok(None),
             Err(e) => match sql_error(&e) {
@@ -1753,4 +1781,12 @@ fn db2_timestamp(t: &str) -> String {
     let mut f = frac.to_string();
     f.truncate(6);
     format!("{date}-{}.{f:0<6}", hms.replace(':', "."))
+}
+
+/// Is CREATE TABLE's completion text ("Table T created in LIB." or "Table
+/// T created in LIB (system name S).") about the job's QTEMP?
+fn created_in_qtemp(text: &str) -> bool {
+    text.split_once(" created in ")
+        .map(|(_, rest)| rest.split([' ', '.']).next().unwrap_or(""))
+        .is_some_and(crate::qtemp::is_qtemp)
 }

@@ -6570,9 +6570,13 @@ async fn rpg_embedded_sql() {
 
     // Data definition in a program: the table is created, used and
     // dropped; dropping it again is SQLCODE -204 (Db2 for i SQL messages,
-    // SQL0204: object not found).
+    // SQL0204: object not found). The library has no journal QSQJRN, so
+    // CREATE TABLE ends with the warning +7905 (golden capture
+    // tools/golden/sql-static.txt n69_sql, PUB400, IBM i 7.5,
+    // 2026-11-18: "CREATE 7905 01567 0", the statement, SQLCODE, SQLSTATE
+    // and SQLERRD(3); this program shows SQLCODE and SQLSTATE).
     let src = format!(
-        "**FREE\ndcl-s n int(10);\nexec sql create table {lib}.t3 (a int not null);\ndsply %char(sqlcode);\nexec sql insert into t3 values (5);\nexec sql select a into :n from t3;\ndsply %char(n);\nexec sql drop table {lib}.t3;\ndsply %char(sqlcode);\nexec sql drop table {lib}.t3;\ndsply %char(sqlcode);\n*inlr = *on;\n"
+        "**FREE\ndcl-s n int(10);\nexec sql create table {lib}.t3 (a int not null);\ndsply (%char(sqlcode) + ' ' + sqlstate);\nexec sql insert into t3 values (5);\nexec sql select a into :n from t3;\ndsply %char(n);\nexec sql drop table {lib}.t3;\ndsply %char(sqlcode);\nexec sql drop table {lib}.t3;\ndsply %char(sqlcode);\n*inlr = *on;\n"
     );
     let r = rpg::call(
         &url,
@@ -6593,7 +6597,76 @@ async fn rpg_embedded_sql() {
         .iter()
         .map(|m| m.trim_end().to_string())
         .collect();
-    assert_eq!(got, ["0", "5", "0", "-204"]);
+    assert_eq!(got, ["7905 01567", "5", "0", "-204"]);
+}
+
+/// CREATE TABLE in embedded SQL, in a library without the journal QSQJRN:
+/// in QTEMP it ends with SQLCODE 0, prepared and EXECUTE IMMEDIATE with
+/// the warning +7905, SQLSTATE 01567, and CREATE OR REPLACE TABLE, CREATE
+/// TABLE AS and CREATE TABLE LIKE the same. Source: golden capture
+/// tools/golden/sql-create-table-journal.txt (PUB400, IBM i 7.5): n7d_run
+/// (2026-12-17: "QTEMP 0 00000", "PREPARED 7905 01567", "IMMEDIATE 7905
+/// 01567") and n7r_run (2026-12-18: "REPLACE 7905 01567", "AS 7905
+/// 01567", "LIKE 7905 01567"); the captured programs wrote each line to a
+/// stream file, took the library as their parameter and named it with
+/// '/', this one shows the lines with DSPLY and names it with '.'.
+#[tokio::test]
+async fn create_table_in_qtemp_and_dynamic_create_table_warnings() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = format!(
+        r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s stmt varchar(200);
+exec sql drop table qtemp.gn7q;
+exec sql create table qtemp.gn7q (a int not null);
+dsply ('QTEMP ' + %char(sqlcode) + ' ' + sqlstate);
+stmt = 'create table {lib}.gn7p (a int not null)';
+exec sql prepare p from :stmt;
+exec sql execute p;
+dsply ('PREPARED ' + %char(sqlcode) + ' ' + sqlstate);
+stmt = 'create table {lib}.gn7i (a int not null)';
+exec sql execute immediate :stmt;
+dsply ('IMMEDIATE ' + %char(sqlcode) + ' ' + sqlstate);
+stmt = 'create or replace table {lib}.gn7r (a int not null)';
+exec sql execute immediate :stmt;
+dsply ('REPLACE ' + %char(sqlcode) + ' ' + sqlstate);
+stmt = 'create table {lib}.gn7a as (select a from {lib}.gn7r) with data';
+exec sql execute immediate :stmt;
+dsply ('AS ' + %char(sqlcode) + ' ' + sqlstate);
+stmt = 'create table {lib}.gn7l like {lib}.gn7r';
+exec sql execute immediate :stmt;
+dsply ('LIKE ' + %char(sqlcode) + ' ' + sqlstate);
+exec sql drop table qtemp.gn7q;
+*inlr = *on;
+"#
+    );
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "GN7DYN".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "QTEMP 0 00000",
+            "PREPARED 7905 01567",
+            "IMMEDIATE 7905 01567",
+            "REPLACE 7905 01567",
+            "AS 7905 01567",
+            "LIKE 7905 01567"
+        ]
+    );
 }
 
 /// R6: SQL data definition (Db2 for i SQL Reference: CREATE TABLE, CREATE

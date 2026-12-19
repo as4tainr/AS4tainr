@@ -1,0 +1,6 @@
+# Captures: CREATE TABLE in QTEMP, prepared and EXECUTE IMMEDIATE, and CREATE OR REPLACE TABLE, CREATE TABLE AS and LIKE, in a library without QSQJRN (two batches).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-create-table-journal.txt -f tools/golden/sql-create-table-journal
+n7d_crt|!system -q "DLTPGM PGM(@LIB@/GN7DYN)"; system "CRTSQLRPGI OBJ(@LIB@/GN7DYN) SRCSTMF('@HOME@/gld/gn7dyn.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n7d_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN7DYN) PARM('@LIB@')"; cat gn1.out; rm -f gn1.out
+n7r_crt|!system -q "DLTPGM PGM(@LIB@/GN7DY2)"; system "CRTSQLRPGI OBJ(@LIB@/GN7DY2) SRCSTMF('@HOME@/gld/gn7dy2.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n7r_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN7DY2) PARM('@LIB@')"; cat gn1.out; rm -f gn1.out
