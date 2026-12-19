@@ -1,0 +1,4 @@
+# Captures: an embedded CREATE PROCEDURE whose SMALLINT, INTEGER, BIGINT and DECIMAL(7,2) variables go through CHAR into an OUT VARCHAR parameter, with a VARCHAR variable set to CHAR of the INTEGER one, then called (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-char-in-procedure-types.txt -f tools/golden/sql-char-in-procedure-types
+npv_crt|!system -q "DLTPGM PGM(@LIB@/GNCHPL)"; system "CRTSQLRPGI OBJ(@LIB@/GNCHPL) SRCSTMF('@HOME@/gld/gnchpl.rpgle') COMMIT(*NONE) OBJTYPE(*PGM) DFTRDBCOL(@LIB@)"
+npv_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNCHPL)"; cat gn1.out; rm -f gn1.out

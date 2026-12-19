@@ -960,7 +960,11 @@ fn operand_type(toks: &[Tok], from: usize, to: usize) -> Option<(u32, u32, bool)
             Tok::Quoted(q) => q.clone(),
             _ => return None,
         };
-        COLUMN_TYPES.with(|c| c.borrow().get(&n).copied())
+        if FOR_CHAR.with(|f| f.get()) {
+            CHAR_COLUMN_TYPES.with(|c| c.borrow().get(&n).copied())
+        } else {
+            COLUMN_TYPES.with(|c| c.borrow().get(&n).copied())
+        }
     };
     if let [one] = sig.as_slice() {
         if let Tok::Number(n) = &toks[*one] {
@@ -1043,12 +1047,69 @@ thread_local! {
     /// (upper case) → precision, scale, decimal (false: an integer).
     static COLUMN_TYPES: std::cell::RefCell<std::collections::HashMap<String, (u32, u32, bool)>> =
         Default::default();
+    /// The same, for CHAR(column) only (a decimal's length), so a
+    /// statement looked up for CHAR keeps its arithmetic as it was.
+    static CHAR_COLUMN_TYPES: std::cell::RefCell<std::collections::HashMap<String, (u32, u32, bool)>> =
+        Default::default();
+    /// Set while CHAR's argument is typed: `operand_type` reads
+    /// CHAR_COLUMN_TYPES.
+    static FOR_CHAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether SQL text ends with `CHAR(` (or `CHARACTER(`), the function's
+/// open parenthesis.
+pub(crate) fn char_call_open(sql: &str) -> bool {
+    let t = sql.trim_end();
+    let Some(t) = t.strip_suffix('(') else {
+        return false;
+    };
+    let t = t.trim_end();
+    let word: String = t
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || "_#@$.".contains(*c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    word.eq_ignore_ascii_case("CHAR") || word.eq_ignore_ascii_case("CHARACTER")
 }
 
 /// Whether a statement's values depend on its columns' types (a
-/// division's scale, AVG of integers): then they are looked up.
+/// division's scale, AVG of integers, CHAR of a decimal's length): then
+/// they are looked up.
 fn needs_column_types(sql: &str) -> bool {
+    arithmetic_needs_types(sql) || has_char_call(sql)
+}
+
+fn arithmetic_needs_types(sql: &str) -> bool {
     sql.contains('/') || sql.to_ascii_uppercase().contains("AVG")
+}
+
+/// Whether a statement calls CHAR(...) (not VARCHAR(, TO_CHAR( or the
+/// data type after AS).
+fn has_char_call(sql: &str) -> bool {
+    let u = sql.to_ascii_uppercase();
+    let b = u.as_bytes();
+    let mut from = 0;
+    while let Some(k) = u[from..].find("CHAR") {
+        let at = from + k;
+        from = at + 4;
+        let before_ok = at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_');
+        let rest = u[at + 4..].trim_start();
+        let rest = rest
+            .strip_prefix("ACTER")
+            .map(str::trim_start)
+            .unwrap_or(rest);
+        let prev_word = u[..at]
+            .trim_end()
+            .rsplit(|c: char| !c.is_ascii_alphanumeric())
+            .next();
+        if before_ok && rest.starts_with('(') && prev_word != Some("AS") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Translate with the numeric columns' types known (`numeric_columns`).
@@ -1057,9 +1118,24 @@ pub(crate) fn translate_typed(
     is_library: &dyn Fn(&str) -> bool,
     types: std::collections::HashMap<String, (u32, u32, bool)>,
 ) -> Result<Translated> {
+    CHAR_COLUMN_TYPES.with(|c| *c.borrow_mut() = types.clone());
     COLUMN_TYPES.with(|c| *c.borrow_mut() = types);
     let r = translate(sql, is_library);
     COLUMN_TYPES.with(|c| c.borrow_mut().clear());
+    CHAR_COLUMN_TYPES.with(|c| c.borrow_mut().clear());
+    r
+}
+
+/// Translate with the numeric columns' types known to CHAR only (a
+/// statement whose types are looked up for CHAR alone).
+fn translate_char_typed(
+    sql: &str,
+    is_library: &dyn Fn(&str) -> bool,
+    types: std::collections::HashMap<String, (u32, u32, bool)>,
+) -> Result<Translated> {
+    CHAR_COLUMN_TYPES.with(|c| *c.borrow_mut() = types);
+    let r = translate(sql, is_library);
+    CHAR_COLUMN_TYPES.with(|c| c.borrow_mut().clear());
     r
 }
 
@@ -2207,7 +2283,25 @@ pub fn translate(sql: &str, is_library: &dyn Fn(&str) -> bool) -> Result<Transla
                 if call_open.is_some() && prev_word.as_deref() != Some("AS") =>
             {
                 let o = call_open.unwrap();
-                if let Some((_, commas)) = paren_span(&toks, o) {
+                let mut func = "as4tainr_svc.char";
+                if let Some((close, commas)) = paren_span(&toks, o) {
+                    // CHAR(value) alone: an integer's is fixed length.
+                    if commas.is_empty() {
+                        func = "as4tainr_svc.fixed_char";
+                        // So is a decimal's, its precision plus 2 long,
+                        // when its type is known here (a column, DEC(...),
+                        // CAST(... AS DECIMAL(p, s)), a constant): golden
+                        // capture tools/golden/sql-char-length-and-compare.txt
+                        // ncl_run, PUB400, IBM i 7.5, 2026-12-19: DECIMAL(7, 2)
+                        // -2.5 is "[-2.50    ]", NUMERIC(5, 0) 21 "[21     ]".
+                        FOR_CHAR.with(|f| f.set(true));
+                        let ty = operand_type(&toks, o + 1, close - 1);
+                        FOR_CHAR.with(|f| f.set(false));
+                        if let Some((p, _, true)) = ty {
+                            func = "as4tainr_svc.char_padded";
+                            close_with.push((close, format!(", {})", p.saturating_add(2))));
+                        }
+                    }
                     if let [comma] = commas.as_slice() {
                         if let Some(f) = next_non_space(&toks, comma + 1) {
                             if let Some(fmt) = word(&toks[f]) {
@@ -2223,7 +2317,7 @@ pub fn translate(sql: &str, is_library: &dyn Fn(&str) -> bool) -> Result<Transla
                         }
                     }
                 }
-                out.push(Tok::Word("as4tainr_svc.char".into()));
+                out.push(Tok::Word(func.into()));
                 i += 1;
                 continue;
             }
@@ -2695,7 +2789,7 @@ pub fn translate(sql: &str, is_library: &dyn Fn(&str) -> bool) -> Result<Transla
                 | "MIDNIGHT_SECONDS" | "WEEK" | "WEEK_ISO" | "DAYOFWEEK_ISO" | "MONTHNAME"
                 | "DAYNAME" | "JULIAN_DAY" | "RAND" | "ADD_MONTHS" | "LAST_DAY" | "NEXT_DAY"
                 | "MONTHS_BETWEEN" | "TIMESTAMP_FORMAT" | "TO_DATE" | "GENERATE_UNIQUE"
-                | "TIMESTAMPDIFF" | "VARCHAR" | "DATE" | "LAND"),
+                | "TIMESTAMPDIFF" | "VARCHAR" | "DATE" | "LAND" | "LENGTH"),
             ) if call_open.is_some()
                 && (!matches!(f, "VARCHAR" | "DATE") || function_position(&out))
                 && !matches!(out.iter().rev().find(|t| !matches!(t, Tok::Space(_))), Some(Tok::Punct(p)) if p == ".") =>
@@ -3279,7 +3373,11 @@ pub async fn run_as(
     } else {
         Default::default()
     };
-    let t = translate_typed(sql, &|n| libraries.iter().any(|l| l == n), types)?;
+    let t = if arithmetic_needs_types(sql) {
+        translate_typed(sql, &|n| libraries.iter().any(|l| l == n), types)?
+    } else {
+        translate_char_typed(sql, &|n| libraries.iter().any(|l| l == n), types)?
+    };
     let mut text = system_column_names(client, libl, &t.sql).await?;
     if let Some((target, at)) = &t.insert_needs_columns {
         // The file's fields, in order, as the column list.
@@ -4555,7 +4653,11 @@ impl Session {
         } else {
             Default::default()
         };
-        let t = translate_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?;
+        let t = if self.describe_types || arithmetic_needs_types(sql) {
+            translate_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?
+        } else {
+            translate_char_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?
+        };
         let mut text = system_column_names(catalog_client, &self.libl, &t.sql).await?;
         if let Some((target, at)) = &t.insert_needs_columns {
             let name = if target.contains('.') {
@@ -4658,7 +4760,11 @@ impl Session {
         } else {
             Default::default()
         };
-        let t = translate_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?;
+        let t = if self.describe_types || arithmetic_needs_types(sql) {
+            translate_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?
+        } else {
+            translate_char_typed(sql, &|n| self.libraries.iter().any(|l| l == n), types)?
+        };
         let mut text = system_column_names(catalog_client, &self.libl, &t.sql).await?;
         if let Some((target, at)) = &t.insert_needs_columns {
             let name = if target.contains('.') {

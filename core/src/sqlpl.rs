@@ -1295,6 +1295,31 @@ fn statement_form(v: &str) -> String {
 }
 
 impl Var {
+    /// The value with its type when it is CHAR's argument: CHAR of a
+    /// SMALLINT is 6 long, of a BIGINT 20, of a DECIMAL(p, s) or
+    /// NUMERIC(p, s) p + 2 (golden capture
+    /// tools/golden/sql-char-in-procedure-types.txt npv_run, PUB400, IBM i
+    /// 7.5, 2026-12-19: "[-21   ][-21        ][-21                 ][-2.50    ]").
+    /// Only there: elsewhere a typed value would change PostgreSQL's
+    /// choice of function (SUBSTR(x, i, 1) takes integers).
+    fn char_argument(&self) -> String {
+        match (&self.val, &self.ty) {
+            (Some(v), Some(t)) if is_numeric_type(t) => {
+                let u = t.trim().to_ascii_uppercase();
+                if u == "SMALLINT"
+                    || u == "BIGINT"
+                    || (u.starts_with("DEC") && !u.starts_with("DECFLOAT"))
+                    || u.starts_with("NUMERIC")
+                {
+                    format!("CAST({} AS {t})", v.trim())
+                } else {
+                    self.literal()
+                }
+            }
+            _ => self.literal(),
+        }
+    }
+
     fn literal(&self) -> String {
         match (&self.val, &self.ty) {
             (None, Some(t)) => format!("CAST(NULL AS {t})"),
@@ -1469,7 +1494,13 @@ impl<'a, 'e> Run<'a, 'e> {
                         if host {
                             out.pop();
                         }
-                        out.push_str(&v.literal());
+                        let alone = matches!(next, Some(Tok::Punct(p)) if p == ")")
+                            && crate::sql::char_call_open(&out);
+                        out.push_str(&if alone {
+                            v.char_argument()
+                        } else {
+                            v.literal()
+                        });
                         i += 1;
                         continue;
                     }

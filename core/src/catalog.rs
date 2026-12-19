@@ -2149,7 +2149,10 @@ pub fn fields_of_columns(cols: &[tokio_postgres::Row]) -> Result<(Vec<FieldDef>,
         let prec: Option<i32> = c.get(3);
         let scale: Option<i32> = c.get(4);
         let (t, l, d, varlen) = match ty.as_str() {
-            "character" => (DataType::Char, len.unwrap_or(1) as u32, 0, false),
+            "character" if len.is_some() => (DataType::Char, len.unwrap_or(1) as u32, 0, false),
+            // CHAR(...) of a number and other expressions without a
+            // length (bpchar): the longest VARCHAR, as text.
+            "character" => (DataType::Char, 32740, 0, true),
             "character varying" => (DataType::Char, len.unwrap_or(32740) as u32, 0, true),
             // Text without a length (expressions): the longest VARCHAR.
             "text" => (DataType::Char, 32740, 0, true),

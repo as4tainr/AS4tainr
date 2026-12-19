@@ -1396,6 +1396,19 @@ fn col_for(name: &str, t: &crate::sql::ColType, values: Option<&[&str]>, dt: Dt)
         Some(v) => v.iter().map(|v| shown(t, v).len()).max().unwrap_or(0),
         None => 32739,
     };
+    // Before its rows, a char value of no declared length (CHAR(...) of a
+    // number) is described as the longest VARCHAR, as text is, not as a
+    // CHAR every value would be padded to.
+    let varying;
+    let t = if values.is_none() && t.pg == "bpchar" && t.typmod < 0 {
+        varying = crate::sql::ColType {
+            pg: "varchar".into(),
+            ..t.clone()
+        };
+        &varying
+    } else {
+        t
+    };
     let (ty, p, s, _) = crate::mapepire::column_type(t, longest);
     let (sql_type, length, precision, scale, ccsid) = match ty.as_str() {
         "SMALLINT" => (500, 2, 5, 0, 0),

@@ -1,0 +1,4 @@
+# Captures: CHAR of integer and decimal columns compared with a constant, a CHAR and a VARCHAR column; LENGTH of CHAR and VARCHAR values; CHAR of an integer stored in a VARCHAR column, in RTRIM, CASE, COALESCE and UNION, fetched into a VARCHAR host variable (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-char-length-and-compare.txt -f tools/golden/sql-char-length-and-compare
+ncl_crt|!system -q "DLTPGM PGM(@LIB@/GNCHCMP)"; system "CRTSQLRPGI OBJ(@LIB@/GNCHCMP) SRCSTMF('@HOME@/gld/gnchcmp.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+ncl_run|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNCHCMP)"; cat gn1.out; rm -f gn1.out
