@@ -11394,6 +11394,111 @@ dsply (%char(a) + ' ' + %char(b));
     cl_cmd(&mut job, format!("DLTUSRPRF {user}")).await.unwrap();
 }
 
+/// A table made by SQL with a PRIMARY KEY, declared keyed: CHAIN by the
+/// key finds the record, and SETLL *LOVAL then READ gives the records in
+/// the key's order, not the order they were inserted in (3 first, then 1).
+/// The same with a key column whose SQL name is long, the file opened by
+/// EXTFILE. Source: golden capture tools/golden/sql-keyed-primary-key.txt
+/// (PUB400, IBM i 7.5): npk2_run (2026-12-17: "C1 0 1 aa", "C2 0 0", "R1 0
+/// 1 aa", "R2 0 3 cc") and npk3_run (2026-12-18: "C1 0 1 aa", "C2 0 0",
+/// "R1 0 aa", "R2 0 cc"); the tables were made with RUNSQL there, here by
+/// a program that shows nothing, and the captured programs wrote each line
+/// to a stream file and took the library as their parameter, these show
+/// them with DSPLY.
+#[tokio::test]
+async fn an_sql_table_keyed_by_its_primary_key() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let make = format!(
+        r#"**free
+ctl-opt dftactgrp(*no);
+exec sql set option commit = *none;
+exec sql create table {lib}/PKT (k int not null primary key, s char(2));
+exec sql insert into {lib}/PKT values (3, 'cc');
+exec sql insert into {lib}/PKT values (1, 'aa');
+exec sql create table {lib}/PKL (customer_id int not null primary key, s char(2));
+exec sql insert into {lib}/PKL values (3, 'cc');
+exec sql insert into {lib}/PKL values (1, 'aa');
+*inlr = *on;
+"#
+    );
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-f pkt keyed rename(pkt : pktr);
+dcl-s key like(k);
+key = 1;
+chain(e) key pkt;
+dsply ('C1 ' + %char(%error) + ' ' + %char(%found(pkt)) + ' ' + s);
+key = 2;
+chain(e) key pkt;
+dsply ('C2 ' + %char(%error) + ' ' + %char(%found(pkt)));
+setll *loval pkt;
+read pkt;
+dsply ('R1 ' + %char(%eof(pkt)) + ' ' + %char(k) + ' ' + s);
+read pkt;
+dsply ('R2 ' + %char(%eof(pkt)) + ' ' + %char(k) + ' ' + s);
+*inlr = *on;
+"#;
+    let ext = format!(
+        r#"**free
+ctl-opt dftactgrp(*no);
+dcl-f pkl keyed rename(pkl : pklr) extfile(fname) usropn;
+dcl-s fname char(21) inz('{lib}/PKL');
+dcl-s key packed(9 : 0);
+open pkl;
+key = 1;
+chain(e) key pkl;
+dsply ('C1 ' + %char(%error) + ' ' + %char(%found(pkl)) + ' ' + s);
+key = 2;
+chain(e) key pkl;
+dsply ('C2 ' + %char(%error) + ' ' + %char(%found(pkl)));
+setll *loval pkl;
+read pkl;
+dsply ('R1 ' + %char(%eof(pkl)) + ' ' + s);
+read pkl;
+dsply ('R2 ' + %char(%eof(pkl)) + ' ' + s);
+close pkl;
+*inlr = *on;
+"#
+    );
+    let mut out = vec![];
+    for (name, text) in [
+        ("PKMAKE", make.as_str()),
+        ("PKKEYED", src),
+        ("PKEXTF", ext.as_str()),
+    ] {
+        let r = rpg::call(
+            &url,
+            vec![lib.clone()],
+            "QSECOFR".into(),
+            None,
+            None,
+            None,
+            name.into(),
+            text.into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(r.error.is_none(), "{name}: {:?}", r.error);
+        out.extend(r.messages);
+    }
+    assert_eq!(
+        out,
+        [
+            "C1 0 1 aa",
+            "C2 0 0",
+            "R1 0 1 aa",
+            "R2 0 3 cc",
+            "C1 0 1 aa",
+            "C2 0 0",
+            "R1 0 aa",
+            "R2 0 cc"
+        ]
+    );
+}
+
 /// Save and restore (CL reference: CRTSAVF, SAVLIB, SAVOBJ, RSTLIB,
 /// RSTOBJ, DLTLIB, CLRSAVF; IBM i "Journal entry information finder": F
 /// MS is written when a journaled object is saved and F MR when it is
