@@ -1,4 +1,4 @@
-# Captures: search arguments of SETGT, READE, READPE and DELETE, and a KLIST field, of another key length (one batch).
+# Captures: search arguments of SETGT, READE, READPE and DELETE, and KLIST fields, of another key length (two batches: n230_* 2026-11-27, t9b_* 2026-12-19: a character KFLD, one KLIST used with two files).
 # Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-key-length-more-ops.txt -f tools/golden/rpg-key-length-more-ops
 n230_src|!system -q "DLTF FILE(@LIB@/GN58PF)"; system -q "CRTSRCPF FILE(@LIB@/GN58SRC) RCDLEN(92)"; system -q "ADDPFM FILE(@LIB@/GN58SRC) MBR(GN58PF) SRCTYPE(PF)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn58pf.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN58SRC.FILE/GN58PF.MBR') MBROPT(*REPLACE)"
 n230_crtpf|!system -s "CRTPF FILE(@LIB@/GN58PF) SRCFILE(@LIB@/GN58SRC)"
@@ -7,3 +7,7 @@ n230_crt_krde|!system -q "DLTPGM PGM(@LIB@/GN230KRDE)"; system "CRTSQLRPGI OBJ(@
 n230_crt_krpe|!system -q "DLTPGM PGM(@LIB@/GN230KRPE)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KRPE) SRCSTMF('@HOME@/gld/gn230krpe.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 n230_crt_kdel|!system -q "DLTPGM PGM(@LIB@/GN230KDEL)"; system "CRTSQLRPGI OBJ(@LIB@/GN230KDEL) SRCSTMF('@HOME@/gld/gn230kdel.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 n230_crt_kls|!system -q "DLTPGM PGM(@LIB@/GN230KLS)"; system "CRTBNDRPG PGM(@LIB@/GN230KLS) SRCSTMF('@HOME@/gld/gn230kls.rpgle')"
+t9b_src|!system -q "DLTF FILE(@LIB@/GN58PF)"; system -q "DLTF FILE(@LIB@/GN221PF)"; system -q "DLTF FILE(@LIB@/GN9K5PF)"; system -q "CRTSRCPF FILE(@LIB@/GN58SRC) RCDLEN(92)"; system -q "ADDPFM FILE(@LIB@/GN58SRC) MBR(GN58PF) SRCTYPE(PF)"; system -q "ADDPFM FILE(@LIB@/GN58SRC) MBR(GN221PF) SRCTYPE(PF)"; system -q "ADDPFM FILE(@LIB@/GN58SRC) MBR(GN9K5PF) SRCTYPE(PF)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn58pf.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN58SRC.FILE/GN58PF.MBR') MBROPT(*REPLACE)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn221pf.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN58SRC.FILE/GN221PF.MBR') MBROPT(*REPLACE)"; system "CPYFRMSTMF FROMSTMF('@HOME@/gld/gn9k5pf.pf') TOMBR('/QSYS.LIB/@LIB@.LIB/GN58SRC.FILE/GN9K5PF.MBR') MBROPT(*REPLACE)"
+t9b_crtpf|!system -s "CRTPF FILE(@LIB@/GN58PF) SRCFILE(@LIB@/GN58SRC)"; system -s "CRTPF FILE(@LIB@/GN221PF) SRCFILE(@LIB@/GN58SRC)"; system -s "CRTPF FILE(@LIB@/GN9K5PF) SRCFILE(@LIB@/GN58SRC)"
+t9b_crt_kc|!system -q "DLTPGM PGM(@LIB@/GN9KC)"; system "CRTBNDRPG PGM(@LIB@/GN9KC) SRCSTMF('@HOME@/gld/gn9kc.rpgle')"
+t9b_crt_k2f|!system -q "DLTPGM PGM(@LIB@/GN9K2F)"; system "CRTBNDRPG PGM(@LIB@/GN9K2F) SRCSTMF('@HOME@/gld/gn9k2f.rpgle')"

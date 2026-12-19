@@ -1101,10 +1101,11 @@ fn self_likerec(defs: &[super::ast::Def], text: &str, diags: &mut Vec<Diag>) -> 
 /// literal's length is as written, so it is read from the source line.
 /// Only those cases are checked: a key list, an expression, character
 /// fields and named constants (not captured), other types and different
-/// decimal places are left alone.
+/// decimal places are left alone. A KLIST's fields are RNF7073 (below).
 fn key_lengths(src: &Source, prog: &Program, text: &str) -> Vec<Diag> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
+    let mut checked_klists = std::collections::HashSet::new();
     let mut walk = |calcs: &[CalcLine], defs: &[super::ast::Def], proc: Option<&String>| {
         let syms = proc.and_then(|p| prog.procs.get(&p.to_ascii_uppercase()));
         for c in calcs {
@@ -1127,6 +1128,59 @@ fn key_lengths(src: &Source, prog: &Program, text: &str) -> Vec<Diag> {
                 _ => continue,
             };
             let [arg] = key.as_slice() else { continue };
+            // A KLIST: each KFLD as long as the key field at its place in the
+            // file of this operation, or RNF7073 on the operation's line
+            // (tools/golden/rpg-key-length-more-ops.txt, PUB400, IBM i 7.5:
+            // n230_crt_kls, 2026-11-27, a 1-digit KFLD for a zoned 3,0 key
+            // field; t9b_crt_kc, 2026-12-19, a 3-character KFLD for a
+            // 5-character key; t9b_crt_k2f, 2026-12-19, one KLIST used with
+            // two files is refused only at the CHAIN of the file whose key it
+            // does not fit). Each use is checked against its own file. A KFLD
+            // longer than its key field is refused the same way, which no
+            // capture shows: a KFLD has the same length, type and decimal
+            // positions as the key field it stands for.
+            // Source: IBM Docs, "KFLD (Define Parts of a Key)", IBM i 7.5,
+            // https://www.ibm.com/docs/en/i/7.5?topic=codes-kfld-define-parts-key,
+            // read 2026-12-19
+            if let Expr::Name { parts, args: None } = arg {
+                let name = parts.join(".").to_ascii_uppercase();
+                let sym = syms
+                    .and_then(|p| p.syms.get(&name))
+                    .or_else(|| prog.syms.get(&name));
+                if let Some(Sym::Klist(list)) = sym {
+                    if checked_klists.insert((name.clone(), file.to_ascii_uppercase(), c.line)) {
+                        for (n, kf) in list.iter().enumerate() {
+                            let Expr::Name { parts, args: None } = kf else {
+                                continue;
+                            };
+                            let fname = parts.join(".").to_ascii_uppercase();
+                            let have = match syms
+                                .and_then(|p| p.syms.get(&fname))
+                                .or_else(|| prog.syms.get(&fname))
+                            {
+                                Some(Sym::Var(v)) if v.dim == 0 => type_length(&v.dtype),
+                                _ => None,
+                            };
+                            let (Some(have), Some(want)) = (have, key_field(prog, file, n)) else {
+                                continue;
+                            };
+                            if have.0 == want.0 && have.2 == want.2 && have.1 != want.1 {
+                                out.push(Diag {
+                                    line: c.line,
+                                    id: "RNF7073".into(),
+                                    sev: 30,
+                                    text: format!(
+                                        "{fname} (length {}) in the key list differs in length from its key field (length {}).",
+                                        have.1, want.1
+                                    ),
+                                    at: None,
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
             let Some(want) = first_key(prog, file) else {
                 continue;
             };
@@ -1200,6 +1254,12 @@ fn type_length(t: &DType) -> Option<(bool, u32, u32)> {
 /// declared without KEYED, and factor 1 `1` of CHAIN with no K in the F
 /// specification, compile).
 fn first_key(prog: &Program, file: &str) -> Option<(bool, u32, u32)> {
+    key_field(prog, file, 0)
+}
+
+/// The key field number `n` (from 0) of an externally described DISK file,
+/// as `type_length` gives it.
+fn key_field(prog: &Program, file: &str, n: usize) -> Option<(bool, u32, u32)> {
     let f = prog
         .files
         .iter()
@@ -1208,7 +1268,7 @@ fn first_key(prog: &Program, file: &str) -> Option<(bool, u32, u32)> {
     if f.program_described || !f.decl.keyed {
         return None;
     }
-    let k = fr.file.keys.first()?;
+    let k = fr.file.keys.get(n)?;
     let i = fr.file.fields.iter().position(|fd| &fd.name == k)?;
     let name = f.fields.get(i)?;
     match prog.syms.get(&name.to_ascii_uppercase())? {
