@@ -8167,9 +8167,30 @@ async fn rpg_free_form_7x_features_and_builtins() {
     // %CONCAT, %MAX, %MIN, %EDITW, %SQRT, OVERLOAD, SND-MSG *ESCAPE caught
     // by ON-EXCP.
     let url = require_db!();
-    let (_client, lib) = setup(&url).await;
+    let (client, lib) = setup(&url).await;
     let src = include_str!("rpg/freeform.rpgle");
-    let r = run_rpg(&url, &lib, "QSECOFR", "FREEFORM", src, None, None).await;
+    // In a job of its own: SND-MSG *ESCAPE goes to an entry of the job's
+    // call stack, and jobs without one share the process's stack, which
+    // other tests running at the same time add to.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("F{}", &lib[1..]),
+        "QSECOFR",
+        None,
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
+    let r = run_rpg(
+        &url,
+        &lib,
+        "QSECOFR",
+        "FREEFORM",
+        src,
+        None,
+        Some(id.to_string()),
+    )
+    .await;
     assert!(r.error.is_none(), "{:?} {:?}", r.error, r.messages);
     assert_eq!(
         r.messages,
@@ -24443,7 +24464,19 @@ async fn verify21_escape_to_entry_procedure_rnx_and_dsply() {
 async fn snd_msg_escape_goes_to_the_caller() {
     use as4tainr_core::rpg;
     let url = require_db!();
-    let (_client, lib) = setup(&url).await;
+    let (client, lib) = setup(&url).await;
+    // In a job of its own: the escape message goes to an entry of the
+    // job's call stack, and jobs without one share the process's stack,
+    // which other tests running at the same time add to.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("S{}", &lib[1..]),
+        "QSECOFR",
+        None,
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
     let src = r#"**FREE
 ctl-opt dftactgrp(*no);
 dcl-pr sub;
@@ -24477,7 +24510,7 @@ end-proc;
         &url,
         vec![lib.clone()],
         "QSECOFR".into(),
-        None,
+        Some(id.to_string()),
         None,
         None,
         "SNDESC".into(),
