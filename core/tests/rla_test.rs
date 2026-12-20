@@ -24115,6 +24115,109 @@ dsply line;
     assert_eq!(r.messages, ["1 0 hello 0 hello 211"]);
 }
 
+/// EXTPGM naming a variable qualified with *LIBL: the special value is
+/// taken in any case, so '*LIBL/GN9LC', '*libl/GN9LC' and '*Libl/GN9LC'
+/// call GN9LC, while the program name in lower case is not found (status
+/// 00211); a quoted name is not found either, in upper or lower case, with
+/// or without a library. Expected values: PUB400, IBM i 7.5, 2026-12-20
+/// (tools/golden/rpg-extpgm-variable.txt t10_run_lb: "LC RAN" before each of
+/// "PLAIN 1", "LIBLUP 1", "LIBLLOW 1", "LIBLMIX 1", then "LIBLPGMLOW 211",
+/// "QUOTEDUP 211", "QUOTEDLOW 211", "LIBQUOTEDUP 211"). The program is the
+/// captured gn10lb.rpgle with DSPLY in place of say(), without its ADDLIBLE
+/// (the library is in the call's library list here) and without its last
+/// call, '*curlib/GN9LC', whose 00211 on PUB400 may come from the job
+/// having no current library. Only the label is checked for the calls that
+/// run: status 00001 after a program that ended with LR on is not done here
+/// yet (docs/fidelity-gaps.md).
+#[tokio::test]
+async fn extpgm_variable_libl_in_any_case() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let mut c = runtime::connect_db(&url).await.unwrap();
+    let lc = "**FREE
+ctl-opt dftactgrp(*no);
+dsply 'LC RAN';
+*inlr = *on;
+";
+    let lb = "**FREE
+ctl-opt dftactgrp(*no);
+dcl-pi *n;
+  lib char(10);
+end-pi;
+dcl-s pname char(21);
+dcl-pr other extpgm(pname);
+  plib char(10) const;
+end-pr;
+
+pname = 'GN9LC';
+callp(e) other(lib);
+dsply ('PLAIN ' + %char(%status));
+pname = '*LIBL/GN9LC';
+callp(e) other(lib);
+dsply ('LIBLUP ' + %char(%status));
+pname = '*libl/GN9LC';
+callp(e) other(lib);
+dsply ('LIBLLOW ' + %char(%status));
+pname = '*Libl/GN9LC';
+callp(e) other(lib);
+dsply ('LIBLMIX ' + %char(%status));
+pname = '*LIBL/gn9lc';
+callp(e) other(lib);
+dsply ('LIBLPGMLOW ' + %char(%status));
+pname = '\"GN9LC\"';
+callp(e) other(lib);
+dsply ('QUOTEDUP ' + %char(%status));
+pname = '\"gn9lc\"';
+callp(e) other(lib);
+dsply ('QUOTEDLOW ' + %char(%status));
+pname = %trim(lib) + '/\"GN9LC\"';
+callp(e) other(lib);
+dsply ('LIBQUOTEDUP ' + %char(%status));
+*inlr = *on;
+";
+    catalog::create_program(&mut c, &lib, "GN9LC", "RPGLE", "", lc, true)
+        .await
+        .unwrap();
+    catalog::create_program(&mut c, &lib, "GN10LB", "RPGLE", "", lb, true)
+        .await
+        .unwrap();
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "GN10LB".into(),
+        lb.into(),
+        vec![lib.clone()],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let got: Vec<&str> = r.messages.iter().map(|m| m.trim_end()).collect();
+    assert_eq!(got.len(), 12, "{got:?}");
+    for (i, label) in ["PLAIN ", "LIBLUP ", "LIBLLOW ", "LIBLMIX "]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(got[2 * i], "LC RAN", "{got:?}");
+        assert!(got[2 * i + 1].starts_with(label), "{got:?}");
+        assert!(!got[2 * i + 1].ends_with(" 211"), "{got:?}");
+    }
+    assert_eq!(
+        got[8..],
+        [
+            "LIBLPGMLOW 211",
+            "QUOTEDUP 211",
+            "QUOTEDLOW 211",
+            "LIBQUOTEDUP 211"
+        ],
+        "{got:?}"
+    );
+}
+
 /// EXTPGM naming a variable, for a program of a user library: in upper
 /// case the program runs; with the library and name in lower case, or the
 /// name alone in lower case, it is not found (status 00211), and so is
