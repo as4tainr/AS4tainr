@@ -9522,6 +9522,104 @@ async fn a_search_argument_of_another_length_than_the_key_does_not_compile() {
     }
 }
 
+/// RNF7078 for SETGT, READE, READPE and DELETE too: a one-value search
+/// argument of another length than the first key field does not compile.
+/// Source: golden captures tools/golden/rpg-key-length-more-ops.txt
+/// n230_crt_kset, n230_crt_krde, n230_crt_krpe and n230_crt_kdel (PUB400,
+/// IBM i 7.5, 2026-11-27; this file and these sources): `setgt 1`,
+/// `reade 1`, `readpe 1` and `delete 1` of GN58PF, keyed on ORD zoned 3,0,
+/// each end in RNF7078 (severity 30) and RNS9308.
+#[tokio::test]
+async fn key_length_of_setgt_reade_readpe_and_delete() {
+    let _ = require_db!();
+    const GN58PF: &str =
+        "     A* A keyed physical file: a zoned and a packed key field.\n     A                                      UNIQUE\n     A          R GN58FMT\n     A            ORD            3S 0\n     A            LIN            3P 0\n     A            NAME          10A\n     A            AMT            7P 2\n     A            HX             2H\n     A          K ORD\n     A          K LIN\n";
+    // (entry ID, program, source)
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "n230_crt_kset",
+            "GN230KSET",
+            "**FREE\n// RNF7078 for SETGT with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nsetgt 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_krde",
+            "GN230KRDE",
+            "**FREE\n// RNF7078 for READE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nreade 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_krpe",
+            "GN230KRPE",
+            "**FREE\n// RNF7078 for READPE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\nreadpe 1 GN58PF;\n*inlr = *on;\n",
+        ),
+        (
+            "n230_crt_kdel",
+            "GN230KDEL",
+            "**FREE\n// RNF7078 for DELETE with a key literal of another length\n// than the first key field (ORD zoned 3,0): only CHAIN and SETLL were\n// captured before (tools/golden/rpg-key-length-checks.txt).\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed usage(*update:*delete);\ndelete 1 GN58PF;\n*inlr = *on;\n",
+        ),
+    ];
+    for (id, name, src) in cases {
+        let (e, listing) = compiled_with_files(name, src, &[("GN58PF", GN58PF)]).await;
+        assert!(e.contains("RNS9308"), "{id}: {e}");
+        assert!(listing.contains("*RNF7078 30"), "{id}: {listing}");
+    }
+}
+
+/// A KLIST whose KFLD is not as long as its key field does not compile:
+/// RNF7073, severity 30, on the line of the operation that uses it.
+/// Source: golden capture tools/golden/rpg-key-length-more-ops.txt
+/// n230_crt_kls (PUB400, IBM i 7.5, 2026-11-27; this file and this source):
+/// a KLIST of K1, zoned 1,0, and K2, packed 3,0, for GN58PF's keys ORD
+/// zoned 3,0 and LIN packed 3,0 ends in RNF7073 and RNS9308, listed on
+/// the CHAIN's line (statement 10). t9b_crt_kc (2026-12-19): a KFLD
+/// char(3) for GN221PF's key CODE 5A, RNF7073 30 on the CHAIN's line
+/// (statement 8). t9b_crt_k2f (2026-12-19): one KLIST of a zoned 3,0 field
+/// used by CHAIN of GN58PF (ORD 3S 0) and then of GN9K5PF (K5 5S 0),
+/// RNF7073 30 only on the second CHAIN's line (statement 10). These files
+/// and sources; the message's place is checked by its sequence number,
+/// statement * 100 for a source member.
+#[tokio::test]
+async fn a_klist_field_of_another_length_than_its_key_does_not_compile() {
+    let _ = require_db!();
+    // The sequence numbers of the listing's RNF7073 messages (the message
+    // summary's line has a count and the text there).
+    let rnf7073_at = |listing: &str| -> Vec<String> {
+        listing
+            .lines()
+            .filter(|l| l.starts_with("*RNF7073 30"))
+            .filter_map(|l| l.get(19..25))
+            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .collect()
+    };
+    let gn58pf = include_str!("../../tools/golden/rpg-key-length-more-ops/gn58pf.pf");
+    let gn221pf = include_str!("../../tools/golden/rpg-key-length-more-ops/gn221pf.pf");
+    let gn9k5pf = include_str!("../../tools/golden/rpg-key-length-more-ops/gn9k5pf.pf");
+    let (e, listing) = compiled_with_files(
+        "GN9KC",
+        include_str!("../../tools/golden/rpg-key-length-more-ops/gn9kc.rpgle"),
+        &[("GN221PF", gn221pf)],
+    )
+    .await;
+    assert!(e.contains("RNS9308"), "GN9KC: {e}");
+    assert_eq!(rnf7073_at(&listing), ["000800"], "GN9KC: {listing}");
+    let (e, listing) = compiled_with_files(
+        "GN9K2F",
+        include_str!("../../tools/golden/rpg-key-length-more-ops/gn9k2f.rpgle"),
+        &[("GN58PF", gn58pf), ("GN9K5PF", gn9k5pf)],
+    )
+    .await;
+    assert!(e.contains("RNS9308"), "GN9K2F: {e}");
+    assert_eq!(rnf7073_at(&listing), ["001000"], "GN9K2F: {listing}");
+    const GN58PF: &str =
+        "     A* A keyed physical file: a zoned and a packed key field.\n     A                                      UNIQUE\n     A          R GN58FMT\n     A            ORD            3S 0\n     A            LIN            3P 0\n     A            NAME          10A\n     A            AMT            7P 2\n     A            HX             2H\n     A          K ORD\n     A          K LIN\n";
+    let src =
+        "     H DFTACTGRP(*NO)\n      * RNF7078 through a KLIST whose first field is\n      * shorter than the first key field (ORD zoned 3,0).\n     FGN58PF    IF   E           K DISK\n     D K1              S              1S 0 INZ(1)\n     D K2              S              3P 0 INZ(1)\n     C     KEY           KLIST\n     C                   KFLD                    K1\n     C                   KFLD                    K2\n     C     KEY           CHAIN     GN58PF\n     C                   SETON                                        LR\n";
+    let (e, listing) = compiled_with_files("GN230KLS", src, &[("GN58PF", GN58PF)]).await;
+    assert!(e.contains("RNS9308"), "{e}");
+    assert!(listing.contains("*RNF7073 30"), "{listing}");
+    assert_eq!(rnf7073_at(&listing), ["001000"], "{listing}");
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":
