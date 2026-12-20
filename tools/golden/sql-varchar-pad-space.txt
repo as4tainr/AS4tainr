@@ -1,0 +1,7 @@
+# Captures: VARCHAR values with trailing blanks and CHAR values put in VARCHAR: comparisons, DISTINCT, GROUP BY, UNION, IN, LIKE with a CHAR host variable, stored values, CONCAT and CAST lengths, CASE mixing CHAR and VARCHAR; VARCHAR(5) columns assigned longer values, string functions (VARCHAR of a CHAR column among them) and comparisons on a VARCHAR with trailing blanks (t10_*: 2026-12-20); result column names of CAST without AS (t11_names, db2 utility: 2026-12-22).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-varchar-pad-space.txt -f tools/golden/sql-varchar-pad-space
+t10_crt_vc|!system -q "DLTPGM PGM(@LIB@/GNVC10)"; system "CRTSQLRPGI OBJ(@LIB@/GNVC10) SRCSTMF('@HOME@/gld/gnvc10.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t10_run_vc|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNVC10)"; cat gn1.out; rm -f gn1.out
+t10_crt_vs|!system -q "DLTPGM PGM(@LIB@/GNVC11)"; system "CRTSQLRPGI OBJ(@LIB@/GNVC11) SRCSTMF('@HOME@/gld/gnvc11.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t10_run_vs|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNVC11)"; cat gn1.out; rm -f gn1.out
+t11_names|!/usr/bin/qsh -c "db2 \"SELECT CAST(IBMREQD AS VARCHAR(5)), IBMREQD, CAST(IBMREQD AS CHAR(3)), CAST(1 AS INTEGER), CAST(IBMREQD AS VARCHAR(5)) AS X FROM SYSIBM.SYSDUMMY1\""
