@@ -143,6 +143,53 @@ fn directive_names(text: &str, name: &str) -> bool {
 /// Line numbers of /COPY members start at their order times this.
 pub const COPY_LINES: usize = 1_000_000;
 
+/// A compile error the parser stops at that the listing shows against
+/// its statement's line with a severity of its own, rather than as
+/// severity 30 with no line (commands.rs `compile_rpg`): the line, the
+/// message ID and severity, as4tainr's text, and the statement's first
+/// word, which the listing marks on the line.
+#[derive(Debug, Clone)]
+pub struct LineError {
+    pub line: usize,
+    pub id: &'static str,
+    pub sev: u8,
+    pub text: String,
+    pub word: String,
+}
+
+impl std::fmt::Display for LineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.id, self.text)
+    }
+}
+
+impl std::error::Error for LineError {}
+
+impl LineError {
+    /// The listing's diagnostic: on its line, with a marker under the
+    /// statement's first word when the line is the main source's and the
+    /// word is on it (otherwise with the additional messages).
+    pub fn diag(&self, source: &str) -> super::check::Diag {
+        let word = self.word.to_ascii_uppercase();
+        let text = if self.line > 0 && self.line < COPY_LINES && !word.is_empty() {
+            source.lines().nth(self.line - 1)
+        } else {
+            None
+        };
+        let at = text.and_then(|l| {
+            let b = l.to_ascii_uppercase().find(&word)?;
+            Some((l.get(..b)?.chars().count(), word.chars().count()))
+        });
+        super::check::Diag {
+            line: self.line,
+            id: self.id.to_string(),
+            sev: self.sev,
+            text: self.text.clone(),
+            at,
+        }
+    }
+}
+
 /// Strip SQL comments from a line of an embedded SQL statement: `--` to
 /// the end of the line and `/* ... */`, which may span lines (`in_block`)
 /// (Db2 for i SQL Reference, "Comments"), outside string constants.
@@ -851,6 +898,9 @@ struct Ctx {
     long_name: String,
     /// Inside a free-form DCL-DS / DCL-PR / DCL-PI.
     free_block: Option<DefKind>,
+    /// The definition just made was an OVERLOAD prototype, which has no
+    /// END-PR (an END-PR next is RNF3551).
+    after_overload: bool,
     /// The fixed-form PLIST or KLIST being built.
     list: Option<(bool, String)>,
     /// The CALL whose PARMs follow.
@@ -961,6 +1011,7 @@ pub fn parse_defined(
         proc: None,
         long_name: String::new(),
         free_block: None,
+        after_overload: false,
         list: None,
         call: None,
         pending_cond: None,
@@ -2678,6 +2729,24 @@ fn free(ctx: &mut Ctx, text: &str, lineno: usize) -> Result<()> {
             let ends_here = kws.iter().any(|k| {
                 matches!(k.name.as_str(), "END-DS" | "END-PR" | "END-PI") && k.args.is_empty()
             });
+            // END-PR written after OVERLOAD on the prototype's line:
+            // RNF3243, severity 20, listed on that line under END-PR, and
+            // the program is not created (PUB400, IBM i 7.5, 2026-12-19,
+            // tools/golden/rpg-overload-no-end-pr.txt t9b_crt_ol1, line 4
+            // of gn9ol1.rpgle).
+            let at = |name: &str| kws.iter().position(|k| k.name == name);
+            let end_after_overload = first.as_str() == "DCL-PR"
+                && matches!((at("OVERLOAD"), at("END-PR")), (Some(o), Some(e)) if e > o);
+            if end_after_overload {
+                return Err(LineError {
+                    line: lineno,
+                    id: "RNF3243",
+                    sev: 20,
+                    text: "END-PR cannot come after OVERLOAD on a prototype's line.".into(),
+                    word: "END-PR".into(),
+                }
+                .into());
+            }
             kws.retain(|k| !matches!(k.name.as_str(), "END-DS" | "END-PR" | "END-PI"));
             let kind = match first.as_str() {
                 "DCL-DS" => DefKind::Ds,
@@ -2688,6 +2757,13 @@ fn free(ctx: &mut Ctx, text: &str, lineno: usize) -> Result<()> {
             // subfields still has END-DS... unless written on one line.
             let single = kind == DefKind::Ds
                 && (keyword(&kws, "LIKEDS").is_some() || keyword(&kws, "LIKEREC").is_some());
+            // An OVERLOAD prototype has no parameters and no END-PR: what
+            // follows is the next definition or the calculations (PUB400,
+            // IBM i 7.5, 2026-11-23, tools/golden/rpg-overload-no-end-pr.txt
+            // n219_overload: `dcl-pr fmt varchar(30)
+            // overload(fmtNum : fmtChr);` then DCL-S lines compiles).
+            let overload = kind == DefKind::Proto && keyword(&kws, "OVERLOAD").is_some();
+            let single = single || overload;
             ctx.add_def(Def {
                 name: if name == "*N" { String::new() } else { name },
                 kind: kind.clone(),
@@ -2703,9 +2779,25 @@ fn free(ctx: &mut Ctx, text: &str, lineno: usize) -> Result<()> {
             } else {
                 Some(kind)
             };
+            ctx.after_overload = overload;
             return Ok(());
         }
         "END-DS" | "END-PR" | "END-PI" => {
+            // END-PR right after an OVERLOAD prototype: RNF3551, severity
+            // 20, listed on the END-PR's line (PUB400, IBM i 7.5,
+            // 2026-11-23, tools/golden/rpg-overload-no-end-pr.txt
+            // n219_endpr: the message under line 8, the END-PR of
+            // gn219oe.rpgle, and the program is not created).
+            if ctx.after_overload && first.as_str() == "END-PR" {
+                return Err(LineError {
+                    line: lineno,
+                    id: "RNF3551",
+                    sev: 20,
+                    text: "An OVERLOAD prototype takes no END-PR.".into(),
+                    word: "END-PR".into(),
+                }
+                .into());
+            }
             ctx.free_block = None;
             return Ok(());
         }

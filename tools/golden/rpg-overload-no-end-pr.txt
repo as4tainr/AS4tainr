@@ -1,0 +1,6 @@
+# Captures: an OVERLOAD prototype without END-PR, and with END-PR after it (n219_*: 2026-11-23); END-PR on the OVERLOAD prototype's own line (t9b_*: 2026-12-19). Each batch was run on its own.
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-overload-no-end-pr.txt -f tools/golden/rpg-overload-no-end-pr
+n219_crt|!system -q "DLTPGM PGM(@LIB@/GN219OV)"; system "CRTSQLRPGI OBJ(@LIB@/GN219OV) SRCSTMF('@HOME@/gld/gn219ov.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n219_overload|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN219OV)"; cat gn1.out; rm -f gn1.out
+n219_endpr|!system -q "DLTPGM PGM(@LIB@/GN219OE)"; system "CRTSQLRPGI OBJ(@LIB@/GN219OE) SRCSTMF('@HOME@/gld/gn219oe.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+t9b_crt_ol1|!system -q "DLTPGM PGM(@LIB@/GN9OL1)"; system "CRTSQLRPGI OBJ(@LIB@/GN9OL1) SRCSTMF('@HOME@/gld/gn9ol1.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
