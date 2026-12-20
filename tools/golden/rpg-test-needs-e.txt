@@ -1,0 +1,4 @@
+# Captures: TEST(D) with neither the E extender nor an error indicator, and TEST(DE) (two batches: n216_crt 2026-11-22, t9_crt_tde 2026-12-19).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-test-needs-e.txt -f tools/golden/rpg-test-needs-e
+n216_crt|!system -q "DLTPGM PGM(@LIB@/GN216TN)"; system "CRTBNDRPG PGM(@LIB@/GN216TN) SRCSTMF('@HOME@/gld/gn216tn.rpgle')"
+t9_crt_tde|!system -q "DLTPGM PGM(@LIB@/GN9TDE)"; system "CRTBNDRPG PGM(@LIB@/GN9TDE) SRCSTMF('@HOME@/gld/gn9tde.rpgle')"
