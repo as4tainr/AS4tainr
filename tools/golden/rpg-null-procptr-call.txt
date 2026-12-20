@@ -1,0 +1,4 @@
+# Captures: calls through a procedure pointer, then through *NULL in a MONITOR group (one batch).
+# Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/rpg-null-procptr-call.txt -f tools/golden/rpg-null-procptr-call
+n87_crt|!system "CRTSQLRPGI OBJ(@LIB@/GN87PTR) SRCSTMF('@HOME@/gld/gn87ptr.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
+n87_procptr|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GN87PTR)"; cat gn1.out; rm -f gn1.out
