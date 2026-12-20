@@ -8819,6 +8819,709 @@ async fn rpg_files_in_procedures() {
     assert_eq!(r.messages, ["Midwest Fasteners", "?", "1 2", "1 1"]);
 }
 
+/// Sources IBM i's compiler refuses that as4tainr compiled: CRTBNDRPG
+/// fails with the message, severity and RNS9308 (PUB400 2026-11-22, IBM i
+/// 7.5, tools/golden/rpg-compile-refusals.txt, these sources).
+async fn refused_by_the_compiler(name: &str, body: &str, msg: &str) {
+    let src = format!("**FREE\nctl-opt dftactgrp(*no);\n{body}*inlr = *on;\n");
+    refused_source(name, "RPGLE", &src, &[msg]).await;
+}
+
+/// A whole source the compiler refuses: CRTBNDRPG (CRTSQLRPGI with
+/// OUTPUT(*PRINT) for an SQLRPGLE source) fails with RNS9308, and the
+/// listing has every one of `msgs`. Each caller cites the capture of its
+/// source.
+async fn refused_source(name: &str, srctype: &str, src: &str, msgs: &[&str]) {
+    let (e, listing) = compiled_source(name, srctype, src).await;
+    assert!(e.contains("RNS9308"), "{name}: {e}");
+    for msg in msgs {
+        assert!(listing.contains(msg), "{name}: {msg}: {listing}");
+    }
+}
+
+/// CRTBNDRPG (CRTSQLRPGI with OUTPUT(*PRINT) for an SQLRPGLE source) of a
+/// whole source in a new library: the error, empty when the program was
+/// created, and the listing.
+async fn compiled_source(name: &str, srctype: &str, src: &str) -> (String, String) {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = db_url().unwrap();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: name.into(),
+            srctype: srctype.into(),
+            source: src.into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let command = if srctype == "SQLRPGLE" {
+        format!(
+            "CRTSQLRPGI OBJ({lib}/{name}) SRCFILE({lib}/QSRC) COMMIT(*NONE) OBJTYPE(*PGM) OUTPUT(*PRINT)"
+        )
+    } else {
+        format!("CRTBNDRPG PGM({lib}/{name}) SRCFILE({lib}/QSRC)")
+    };
+    let e = job
+        .run(&command)
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    (e, listing)
+}
+
+/// %OCCUR set to a literal past the data structure's OCCURS: RNF7571,
+/// severity 30 (n217_occur); set to 0, the same (t9b_crt_oc0).
+#[tokio::test]
+async fn occur_set_past_the_occurrences_does_not_compile() {
+    let _ = require_db!();
+    // `%occur(rec) = 0` for OCCURS(3): RNF7571 30 and RNS9308
+    // (tools/golden/rpg-compile-refusals.txt t9b_crt_oc0, PUB400, IBM i 7.5,
+    // 2026-12-19; this source, compiled with CRTBNDRPG as there).
+    refused_source(
+        "GN9OC0",
+        "RPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9oc0.rpgle"),
+        &["*RNF7571 30"],
+    )
+    .await;
+    refused_by_the_compiler(
+        "OCCUR4",
+        "dcl-ds rec occurs(3);\n  f char(2);\nend-ds;\n\n%occur(rec) = 4;\n",
+        "*RNF7571 30",
+    )
+    .await;
+}
+
+/// A numeric operand of %CONCAT: RNF0203, severity 30 (n217_concat).
+#[tokio::test]
+async fn a_numeric_operand_of_concat_does_not_compile() {
+    let _ = require_db!();
+    refused_by_the_compiler(
+        "CONCATN",
+        "dcl-s n packed(3:0) inz(7);\ndcl-s s varchar(20);\n\ns = %concat(',' : 'a' : n);\n",
+        "*RNF0203 30",
+    )
+    .await;
+}
+
+/// A time plus a date: RNF7421 and RNF7416, severity 30
+/// (n217_timedate); a date plus a time compiles (n217_datetime).
+#[tokio::test]
+async fn a_time_plus_a_date_does_not_compile() {
+    let _ = require_db!();
+    let decl =
+        "dcl-s d date inz(d'2026-01-31');\ndcl-s t time inz(t'09.15.00');\ndcl-s z timestamp;\n\n";
+    refused_by_the_compiler("TPLUSD", &format!("{decl}z = t + d;\n"), "*RNF7421 30").await;
+    refused_by_the_compiler("TPLUSD", &format!("{decl}z = t + d;\n"), "*RNF7416 30").await;
+    // The captured `z = d + t` compiles: the program is created
+    // (tools/golden/rpg-compile-refusals.txt t9_crt_dpt, PUB400, IBM i 7.5,
+    // 2026-12-19: RNS9304; this source, compiled with CRTSQLRPGI as there).
+    let (e, listing) = compiled_source(
+        "GN9DPT",
+        "SQLRPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9dpt.rpgle"),
+    )
+    .await;
+    assert!(e.is_empty(), "GN9DPT: {e}\n{listing}");
+    assert!(!listing.contains("*RNF7421"), "GN9DPT: {listing}");
+    // The date first: the program is created (n217_datetime: RNS9304)
+    // and runs (tools/golden/rpg-compile-refusals.txt t9_run_dpt, PUB400,
+    // IBM i 7.5, 2026-12-19: 2026-01-31-09.15.00.000000; the copy run here
+    // does not show z, so only its ending with no error is checked).
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    let src = format!("**FREE\nctl-opt dftactgrp(*no);\n{decl}z = d + t;\n*inlr = *on;\n");
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "DPLUST".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+}
+
+/// A FOR limit with decimal places (a quotient): RNF7569, severity 20
+/// (n217_forlimit, t9b_crt_fl2, t9b_crt_fl3, t9b_crt_fl4).
+#[tokio::test]
+async fn a_for_limit_that_is_not_whole_does_not_compile() {
+    let _ = require_db!();
+    // `to c / 2` with C int(10), `to 8 / 2` and `to x` with X packed(5:2):
+    // RNF7569 20 and RNS9308 (tools/golden/rpg-compile-refusals.txt
+    // t9b_crt_fl2, t9b_crt_fl3 and t9b_crt_fl4, PUB400, IBM i 7.5,
+    // 2026-12-19; these sources, compiled with CRTSQLRPGI as there). A
+    // quotient has decimal places even when it divides exactly.
+    for (name, src) in [
+        (
+            "GN9FL2",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl2.rpgle"),
+        ),
+        (
+            "GN9FL3",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl3.rpgle"),
+        ),
+        (
+            "GN9FL4",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9fl4.rpgle"),
+        ),
+    ] {
+        refused_source(name, "SQLRPGLE", src, &["*RNF7569 20"]).await;
+    }
+    refused_by_the_compiler(
+        "FORLIM",
+        "dcl-s i int(10);\ndcl-s c int(10);\n\nfor i = 0 to 10 / 4;\n  c += 1;\nendfor;\n",
+        "*RNF7569 20",
+    )
+    .await;
+}
+
+/// A duration on the left of + does not compile: RNF7421 and RNF7416,
+/// severity 30. Expected values: PUB400, IBM i 7.5, 2026-11-16
+/// (tools/golden/date-durations.txt n56_crt_first:
+/// `d2 = %years(2) + d1;` at line 105, RNS9310); the date first compiles
+/// (n56_dur, `d2 = d1 + %days(1)`).
+#[tokio::test]
+async fn a_duration_before_a_date_does_not_compile() {
+    let _ = require_db!();
+    // A duration before a time (`t2 = %hours(1) + t1`) or a timestamp
+    // (`z2 = %days(1) + z1`): RNF7421 30, RNF7416 30 and RNS9308
+    // (tools/golden/rpg-compile-refusals.txt t9b_crt_du2 and t9b_crt_du3,
+    // PUB400, IBM i 7.5, 2026-12-19; these sources, compiled with CRTBNDRPG
+    // as there).
+    for (name, src) in [
+        (
+            "GN9DU2",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9du2.rpgle"),
+        ),
+        (
+            "GN9DU3",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9du3.rpgle"),
+        ),
+    ] {
+        refused_source(name, "RPGLE", src, &["*RNF7421 30", "*RNF7416 30"]).await;
+    }
+    // The captured `d2 = d1 + %years(2)` compiles: the program is created
+    // (tools/golden/rpg-compile-refusals.txt t9_crt_dur, PUB400, IBM i 7.5,
+    // 2026-12-19: RNS9304; this source, compiled with CRTSQLRPGI as there).
+    let (e, listing) = compiled_source(
+        "GN9DUR",
+        "SQLRPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9dur.rpgle"),
+    )
+    .await;
+    assert!(e.is_empty(), "GN9DUR: {e}\n{listing}");
+    assert!(!listing.contains("*RNF7421"), "GN9DUR: {listing}");
+    let decl = "dcl-s d1 date inz(d'2026-03-31');\ndcl-s d2 date;\n\n";
+    refused_by_the_compiler(
+        "DURFIRST",
+        &format!("{decl}d2 = %years(2) + d1;\n"),
+        "*RNF7421 30",
+    )
+    .await;
+    refused_by_the_compiler(
+        "DURFIRST",
+        &format!("{decl}d2 = %years(2) + d1;\n"),
+        "*RNF7416 30",
+    )
+    .await;
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    let src = format!(
+        "**FREE\nctl-opt dftactgrp(*no);\n{decl}d2 = d1 + %years(2);\ndsply %char(d2);\n*inlr = *on;\n"
+    );
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "DURLAST".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // tools/golden/rpg-compile-refusals.txt t9_run_dur (PUB400, IBM i 7.5,
+    // 2026-12-19): 2028-03-31.
+    assert_eq!(r.messages, ["2028-03-31"]);
+}
+
+/// %DATE(*SYS) does not compile: RNF0605, severity 20. Expected value:
+/// PUB400, IBM i 7.5, 2026-11-16 (tools/golden/date-bifs.txt
+/// n55_crt_dft, `d = %date(*sys);` at line 108).
+#[tokio::test]
+async fn date_of_sys_does_not_compile() {
+    let _ = require_db!();
+    refused_by_the_compiler(
+        "DATESYS",
+        "dcl-s d date;\n\nd = %date(*sys);\n",
+        "*RNF0605 20",
+    )
+    .await;
+}
+
+/// EXSR in a subprocedure of a subroutine of the main procedure does not
+/// compile: RNF7030 and RNF7018, severity 30. Expected values: PUB400,
+/// IBM i 7.5, 2026-11-15 (tools/golden/rpg-exsr-main-subroutine.txt
+/// n45_crt_sr: `exsr mainsr;` in a subprocedure, RNS9310).
+#[tokio::test]
+async fn exsr_of_the_main_procedures_subroutine_does_not_compile() {
+    let _ = require_db!();
+    // The source n45_crt_sr compiled (its comment lines 2-4 reworded).
+    let src = include_str!("../../tools/golden/rpg-exsr-main-subroutine/gn45sr.rpgle");
+    refused_source("EXSRMAIN", "RPGLE", src, &["*RNF7030 30", "*RNF7018 30"]).await;
+}
+
+/// An expression nested 101 levels does not compile: RNF0640, severity 30;
+/// 100 levels compile. Expected values: PUB400, IBM i 7.5, 2026-11-15
+/// (tools/golden/rpg-expression-nesting.txt n47_crt_n100 and
+/// n47_crt_n101), and IBM Docs, "RPG IV Restrictions", IBM i 7.5,
+/// https://www.ibm.com/docs/ssw_ibm_i_75/rzasd/rpgrest.htm, read 2026-11-15
+/// ("Levels of nesting in expressions: Maximum of 100"). 20 000 levels
+/// are the same error, not a stack overflow.
+#[tokio::test]
+async fn an_expression_nested_past_100_levels_does_not_compile() {
+    let _ = require_db!();
+    let nested = |n: usize| {
+        format!(
+            "dcl-s k int(10);\nk = {}1{};\n",
+            "(".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    refused_by_the_compiler("NEST101", &nested(101), "*RNF0640 30").await;
+    refused_by_the_compiler("NEST20K", &nested(20_000), "*RNF0640 30").await;
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    let src = format!(
+        "**FREE\nctl-opt dftactgrp(*no);\n{}dsply %char(k);\n*inlr = *on;\n",
+        nested(100)
+    );
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "NEST100".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // tools/golden/rpg-expression-nesting.txt t9_run_n100 (PUB400, IBM i
+    // 7.5, 2026-12-19): 1.
+    assert_eq!(r.messages, ["1"]);
+}
+
+/// %DATE with no format of a literal or number too short for an *ISO date
+/// does not compile: RNF7510, severity 30, under DATFMT(*MDY). Expected
+/// values: PUB400, IBM i 7.5, 2026-11-16 (tools/golden/date-bifs.txt
+/// n55_crt_dft, CRTSQLRPGI of this source: RNF7510 30 for
+/// `%date('11/17/26')` at listing line 84 and for `%date(m)` of a
+/// packed(6:0) at line 88, two in the message summary; RNF0605 20 for
+/// `%date(*sys)` at line 108; RNS9308).
+#[tokio::test]
+async fn date_of_a_value_too_short_for_iso_does_not_compile() {
+    let _ = require_db!();
+    // With no DATFMT: %DATE('20260131'), %DATE('2026-1-31') and %DATE(n) of
+    // a packed(7:0) are RNF7510 30 and RNS9308; %DATE(n) of a packed(8:0)
+    // compiles (tools/golden/rpg-compile-refusals.txt t9b_crt_dc8,
+    // t9b_crt_dc9, t9b_crt_dp7: RNF7510 30, RNS9308; t9b_crt_dp8: RNS9304;
+    // PUB400, IBM i 7.5, 2026-12-19; these sources, compiled with CRTBNDRPG,
+    // and GN9DP8 with CRTSQLRPGI, as there).
+    for (name, src) in [
+        (
+            "GN9DC8",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dc8.rpgle"),
+        ),
+        (
+            "GN9DC9",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dc9.rpgle"),
+        ),
+        (
+            "GN9DP7",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9dp7.rpgle"),
+        ),
+    ] {
+        refused_source(name, "RPGLE", src, &["*RNF7510 30"]).await;
+    }
+    let (e, listing) = compiled_source(
+        "GN9DP8",
+        "SQLRPGLE",
+        include_str!("../../tools/golden/rpg-compile-refusals/gn9dp8.rpgle"),
+    )
+    .await;
+    assert!(e.is_empty(), "GN9DP8: {e}\n{listing}");
+    assert!(!listing.contains("*RNF7510"), "GN9DP8: {listing}");
+    // The source n55_crt_dft compiled (its comment lines 2-8 reworded).
+    let src = include_str!("../../tools/golden/date-bifs/gn55dft.rpgle");
+    refused_source(
+        "GN55DFT",
+        "SQLRPGLE",
+        src,
+        &["*RNF7510 30      2 ", "*RNF0605 20"],
+    )
+    .await;
+}
+
+/// A numeric indicator used in an expression and set nowhere in the
+/// program: RNF7503 and RNF7030, severity 30
+/// (tools/golden/rpg-cases-recaptured.txt n220_crt_ind, PUB400,
+/// IBM i 7.5, 2026-11-23: `if *in60;`). Set by an assignment or by SETON,
+/// it compiles and runs; set by MOVE or MOVEL, too.
+#[tokio::test]
+async fn an_indicator_set_nowhere_does_not_compile() {
+    let _ = require_db!();
+    // `MOVE *ON *IN60` and `MOVEL *ON *IN61`, then IF of the indicator:
+    // the programs are created (tools/golden/rpg-compile-refusals.txt
+    // t9b_crt_is3 and t9b_crt_is4, PUB400, IBM i 7.5, 2026-12-19: RNS9304;
+    // these sources, compiled with CRTSQLRPGI as there) and show ON
+    // (t9b_run_is3, t9b_run_is4). The captured programs write ON to a
+    // stream file; the copies run below show it with DSPLY. `*in60 = *on`
+    // and `SETON 60`, then IF of the indicator: created too
+    // (t9_crt_is1 and t9_crt_is2, PUB400, IBM i 7.5, 2026-12-19: RNS9304;
+    // these sources, compiled with CRTSQLRPGI as there).
+    for (name, src) in [
+        (
+            "GN9IS1",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is1.rpgle"),
+        ),
+        (
+            "GN9IS2",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is2.rpgle"),
+        ),
+        (
+            "GN9IS3",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is3.rpgle"),
+        ),
+        (
+            "GN9IS4",
+            include_str!("../../tools/golden/rpg-compile-refusals/gn9is4.rpgle"),
+        ),
+    ] {
+        let (e, listing) = compiled_source(name, "SQLRPGLE", src).await;
+        assert!(e.is_empty(), "{name}: {e}\n{listing}");
+        assert!(!listing.contains("*RNF7503"), "{name}: {listing}");
+    }
+    {
+        use as4tainr_core::rpg;
+        let url = db_url().unwrap();
+        let (_client, lib) = setup(&url).await;
+        for (name, op, ind) in [("MOVEIND", "MOVE ", "60"), ("MOVELIND", "MOVEL", "61")] {
+            let src = format!(
+                "     C                   {op}     *ON           *IN{ind}\n     C                   IF        *IN{ind}\n     C     'ON'          DSPLY\n     C                   ENDIF\n     C                   SETON                                        LR\n"
+            );
+            let r = rpg::call(
+                &url,
+                vec![lib.clone()],
+                "QSECOFR".into(),
+                None,
+                None,
+                None,
+                name.into(),
+                src,
+                vec![],
+            )
+            .await
+            .unwrap();
+            assert!(r.error.is_none(), "{name}: {:?}", r.error);
+            // t9b_run_is3 and t9b_run_is4: ON.
+            assert_eq!(r.messages, ["ON"], "{name}");
+        }
+    }
+    let body = "dcl-s x int(10);\nif *in60;\n  x = 1;\nendif;\n";
+    refused_by_the_compiler("IND60", body, "*RNF7503 30").await;
+    refused_by_the_compiler("IND60", body, "*RNF7030 30").await;
+    use as4tainr_core::rpg;
+    let url = db_url().unwrap();
+    let (_client, lib) = setup(&url).await;
+    for (name, src) in [
+        (
+            "INDSET1",
+            "**FREE\nctl-opt dftactgrp(*no);\n*in60 = *on;\nif *in60;\n  dsply 'ON';\nendif;\n*inlr = *on;\n",
+        ),
+        (
+            "INDSET2",
+            "     C                   SETON                                        60\n     C                   IF        *IN60\n     C     'ON'          DSPLY\n     C                   ENDIF\n     C                   SETON                                        LR\n",
+        ),
+    ] {
+        let r = rpg::call(
+            &url,
+            vec![lib.clone()],
+            "QSECOFR".into(),
+            None,
+            None,
+            None,
+            name.into(),
+            src.into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+        assert!(r.error.is_none(), "{name}: {:?}", r.error);
+        // tools/golden/rpg-compile-refusals.txt t9_run_is1 and t9_run_is2
+        // (PUB400, IBM i 7.5, 2026-12-19): ON.
+        assert_eq!(r.messages, ["ON"], "{name}");
+    }
+}
+
+/// A constant index past a DIM(*AUTO) array's dimension as an
+/// assignment's target: RNF0530, severity 20; %ELEM of a DIM(*VAR) array
+/// set to a constant past its dimension: RNF7563, severity 30
+/// (tools/golden/rpg-cases-recaptured.txt n220_crt_aut and
+/// n220_crt_var, PUB400, IBM i 7.5, 2026-11-23).
+#[tokio::test]
+async fn constant_indexes_past_a_varying_dimension_do_not_compile() {
+    let _ = require_db!();
+    refused_by_the_compiler(
+        "AUTO6",
+        "dcl-s au int(10) dim(*auto : 5);\nau(6) = 1;\n",
+        "*RNF0530 20",
+    )
+    .await;
+    refused_by_the_compiler(
+        "VARSET5",
+        "dcl-s va int(10) dim(*var : 4);\n%elem(va) = 5;\n",
+        "*RNF7563 30",
+    )
+    .await;
+}
+
+/// CRTBNDRPG of a source in a new library (with CUSTMAST, ORDLIN and the
+/// physical files given): the error, empty when the program was created,
+/// and the listing.
+async fn compiled_with_files(name: &str, src: &str, files: &[(&str, &str)]) -> (String, String) {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = db_url().unwrap();
+    let (mut client, lib) = setup(&url).await;
+    for (f, dds_src) in files {
+        let pf = dds::parse_pf(f, dds_src).unwrap();
+        catalog::create_physical_file(&mut client, &lib, &pf)
+            .await
+            .unwrap();
+    }
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone(), "QGPL".into()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(&mut job, format!("CRTSRCPF FILE({lib}/QSRC) RCDLEN(112)"))
+        .await
+        .unwrap();
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QSRC".into(),
+            name: name.into(),
+            srctype: "RPGLE".into(),
+            source: src.into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job.calls.printed.clear();
+    let e = job
+        .run(&format!("CRTBNDRPG PGM({lib}/{name}) SRCFILE({lib}/QSRC)"))
+        .await
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    let listing = std::mem::take(&mut job.calls.printed).join("\n");
+    (e, listing)
+}
+
+/// The search argument of CHAIN or SETLL, one value, is as long as the
+/// file's first key field, or the program does not compile: RNF7078,
+/// severity 30, and RNS9308. Expected values: PUB400, IBM i 7.5, 2026-12-19
+/// (tools/golden/rpg-key-length-checks.txt, these files and sources, each
+/// case's entry ID beside it). GN58PF's first key ORD is zoned 3,0 and
+/// GN221PF's key CODE is 5 characters: `setll 001`, `chain(e) 001`, a
+/// named constant `001`, a packed(3:0) or zoned(3:0) field, fixed-form
+/// factor 1 `001` and `'ABCDE'` compile; `setll 1`, `setll 0001`, `chain 1`,
+/// a named constant `1`, a packed(5:0) field, `'AB'`, `'ABCDEF'` and
+/// fixed-form factor 1 `1` do not. On GN58PF not opened keyed, the search
+/// argument is a relative record number and `chain 1`, `setll 1` and
+/// fixed-form factor 1 `1` compile (t9b_crt_rr1, t9b_crt_rr2: RNS9304).
+/// GN58PF keeps its HX field (type H): as4tainr's DDS parser takes it.
+#[tokio::test]
+async fn a_search_argument_of_another_length_than_the_key_does_not_compile() {
+    let _ = require_db!();
+    const GN58PF: &str =
+        "     A* A keyed physical file for reads.\n     A                                      UNIQUE\n     A          R GN58FMT\n     A            ORD            3S 0\n     A            LIN            3P 0\n     A            NAME          10A\n     A            AMT            7P 2\n     A            HX             2H\n     A          K ORD\n     A          K LIN\n";
+    const GN221PF: &str =
+        "     A* A keyed physical file with a character key.\n     A          R GN221FMT\n     A            CODE           5A\n     A            QTY            3P 0\n     A          K CODE\n";
+    let files = [("GN58PF", GN58PF), ("GN221PF", GN221PF)];
+    // (entry ID, program, source, created)
+    let cases: [(&str, &str, &str, bool); 17] = [
+        (
+            "n221_crt_n3",
+            "GN221N3",
+            "**FREE\n// RNF7078: a numeric literal with the key field's 3 digits (ORD zoned 3,0)\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\nsetll 001 GN58PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "t9_crt_k1",
+            "GN9K1",
+            "**FREE\n// RNF7078: a 1-digit literal for a 3-digit key (SETLL)\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\nsetll 1 GN58PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "n221_crt_n4",
+            "GN221N4",
+            "**FREE\n// RNF7078: a numeric literal of 4 digits for a 3-digit key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\nsetll 0001 GN58PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "n221_crt_nh",
+            "GN221NH",
+            "**FREE\n// RNF7078: CHAIN with a 1-digit literal for a 3-digit key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\nchain 1 GN58PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "t9_crt_kce",
+            "GN9KCE",
+            "**FREE\n// RNF7078: CHAIN(E) with the key field's 3 digits\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\nchain(e) 001 GN58PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "n221_crt_nc",
+            "GN221NC",
+            "**FREE\n// RNF7078: a named constant of 1 digit for a 3-digit key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\ndcl-c ONE 1;\nsetll ONE GN58PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "t9_crt_kc3",
+            "GN9KC3",
+            "**FREE\n// RNF7078: a named constant with the key field's 3 digits\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\ndcl-c ONE 001;\nsetll ONE GN58PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "n221_crt_nf",
+            "GN221NF",
+            "**FREE\n// RNF7078: a packed(5:0) field for a 3-digit key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\ndcl-s k packed(5:0) inz(1);\nsetll k GN58PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "t9_crt_kf3",
+            "GN9KF3",
+            "**FREE\n// RNF7078: a packed(3:0) field for a zoned 3,0 key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\ndcl-s k packed(3:0) inz(1);\nsetll k GN58PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "t9_crt_kz3",
+            "GN9KZ3",
+            "**FREE\n// RNF7078: a zoned(3:0) field for a zoned 3,0 key\nctl-opt dftactgrp(*no);\ndcl-f GN58PF keyed;\ndcl-s k zoned(3:0) inz(1);\nsetll k GN58PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "n221_crt_c2",
+            "GN221C2",
+            "**FREE\n// RNF7078: a 2-character literal for a 5-character key\nctl-opt dftactgrp(*no);\ndcl-f GN221PF keyed;\nchain 'AB' GN221PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "n221_crt_c5",
+            "GN221C5",
+            "**FREE\n// RNF7078: a 5-character literal for a 5-character key\nctl-opt dftactgrp(*no);\ndcl-f GN221PF keyed;\nchain 'ABCDE' GN221PF;\n*inlr = *on;\n",
+            true,
+        ),
+        (
+            "n221_crt_c6",
+            "GN221C6",
+            "**FREE\n// RNF7078: a 6-character literal for a 5-character key\nctl-opt dftactgrp(*no);\ndcl-f GN221PF keyed;\nchain 'ABCDEF' GN221PF;\n*inlr = *on;\n",
+            false,
+        ),
+        (
+            "n221_crt_fx",
+            "GN221FX",
+            "      * RNF7078: fixed form, factor 1 a 1-digit literal for a 3-digit key\n     FGN58PF    IF   E           K DISK\n     C     1             SETLL     GN58PF\n     C                   EVAL      *INLR = *ON\n",
+            false,
+        ),
+        (
+            "t9b_crt_rr1",
+            "GN9RR1",
+            include_str!("../../tools/golden/rpg-key-length-checks/gn9rr1.rpgle"),
+            true,
+        ),
+        (
+            "t9b_crt_rr2",
+            "GN9RR2",
+            include_str!("../../tools/golden/rpg-key-length-checks/gn9rr2.rpgle"),
+            true,
+        ),
+        (
+            "t9_crt_kfx3",
+            "GN9KFX3",
+            "      * RNF7078: fixed form, factor 1 a literal with the key field's 3 digits\n     FGN58PF    IF   E           K DISK\n     C     001           SETLL     GN58PF\n     C                   EVAL      *INLR = *ON\n",
+            true,
+        ),
+    ];
+    for (id, name, src, ok) in cases {
+        let (e, listing) = compiled_with_files(name, src, &files).await;
+        if ok {
+            assert!(e.is_empty(), "{id}: {e}\n{listing}");
+            // A message line starts with "*RNF"; the sources' comment
+            // lines name RNF7078 and the listing prints them.
+            assert!(!listing.contains("*RNF7078"), "{id}: {listing}");
+        } else {
+            assert!(e.contains("RNS9308"), "{id}: {e}");
+            assert!(listing.contains("*RNF7078 30"), "{id}: {listing}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn rpg_overflow_and_fetch_overflow() {
     // ILE RPG Reference, "Overflow Routine" and "Fetch Overflow Routine":
