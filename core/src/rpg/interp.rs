@@ -6920,12 +6920,34 @@ impl<'a> Machine<'a> {
             return self.call_named(&target, args);
         }
         if let Some(pgm) = &pr.extpgm {
-            // The program name may be a named constant or a variable.
+            // The program name may be a named constant or a variable. A
+            // variable's value is the name as it is spelled: a program or
+            // library name in lower case names no object, so the call is
+            // status 00211, the program not found, whether a program of
+            // the system or of a user library has the name in upper case;
+            // it is not looked up, so it is not taken for an active
+            // program either (PUB400, IBM i 7.5, tools/golden/
+            // rpg-extpgm-variable.txt: 2026-11-21 n200_pgmvar, 'qdcxlate'
+            // is 00211; 2026-12-19 t9b_run_lcc, 'lib/gn9lc', 'gn9lc' and
+            // 'lib/gn9lcc' from GN9LCC itself are 00211). The special value
+            // *LIBL is a keyword in any case: '*libl/GN9LC' and
+            // '*Libl/GN9LC' call GN9LC, while '*LIBL/gn9lc' is 00211
+            // (2026-12-20 t10_run_lb).
             let pgm = match self.sym(pgm) {
                 Some(Sym::Const(v)) => a(&v.chars()?).trim().to_ascii_uppercase(),
-                Some(Sym::Var(_)) => a(&self.eval(&Expr::name(pgm))?.chars()?)
-                    .trim()
-                    .to_ascii_uppercase(),
+                Some(Sym::Var(_)) => {
+                    let v = a(&self.eval(&Expr::name(pgm))?.chars()?).trim().to_string();
+                    let v = match v.split_once('/') {
+                        Some((lib, name)) if lib.eq_ignore_ascii_case("*LIBL") => {
+                            format!("*LIBL/{name}")
+                        }
+                        _ => v,
+                    };
+                    if v.bytes().any(|b| b.is_ascii_lowercase()) {
+                        bail!("CPF4101: Program {v} not found.");
+                    }
+                    v
+                }
                 _ => pgm.clone(),
             };
             let call_args = self.args_for(name, &pr.params, args)?;
