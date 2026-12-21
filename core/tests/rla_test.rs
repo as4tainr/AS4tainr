@@ -8167,9 +8167,30 @@ async fn rpg_free_form_7x_features_and_builtins() {
     // %CONCAT, %MAX, %MIN, %EDITW, %SQRT, OVERLOAD, SND-MSG *ESCAPE caught
     // by ON-EXCP.
     let url = require_db!();
-    let (_client, lib) = setup(&url).await;
+    let (client, lib) = setup(&url).await;
     let src = include_str!("rpg/freeform.rpgle");
-    let r = run_rpg(&url, &lib, "QSECOFR", "FREEFORM", src, None, None).await;
+    // In a job of its own: SND-MSG *ESCAPE goes to an entry of the job's
+    // call stack, and jobs without one share the process's stack, which
+    // other tests running at the same time add to.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("F{}", &lib[1..]),
+        "QSECOFR",
+        None,
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
+    let r = run_rpg(
+        &url,
+        &lib,
+        "QSECOFR",
+        "FREEFORM",
+        src,
+        None,
+        Some(id.to_string()),
+    )
+    .await;
     assert!(r.error.is_none(), "{:?} {:?}", r.error, r.messages);
     assert_eq!(
         r.messages,
@@ -24426,6 +24447,81 @@ async fn verify21_escape_to_entry_procedure_rnx_and_dsply() {
         .unwrap_or_else(|| panic!("{o:?}"));
     assert_eq!(&line[41..46], "'x21'");
     assert_eq!(line.len(), 128);
+}
+
+/// SND-MSG *ESCAPE goes to the caller of the procedure that sends it: a
+/// MONITOR group of that procedure does not take it; the caller's does.
+/// In the main procedure, the program ends with the message unmonitored.
+/// Expected values: PUB400, IBM i 7.5, 2026-11-23
+/// (tools/golden/rpg-cases-recaptured.txt n220_sm: "start", "caught from
+/// sub", then CEE9901 to the caller naming CPF9898 as unmonitored by the
+/// program; as4tainr's caller gets CPF9898 itself, docs/fidelity-gaps.md,
+/// so only CPF9898 is checked). The program is the captured
+/// tools/golden/rpg-cases-recaptured/gn220sm.rpgle without its comment
+/// lines, with DSPLY in place of each say() and the say procedure (its
+/// stream file output) left out.
+#[tokio::test]
+async fn snd_msg_escape_goes_to_the_caller() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    // In a job of its own: the escape message goes to an entry of the
+    // job's call stack, and jobs without one share the process's stack,
+    // which other tests running at the same time add to.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("S{}", &lib[1..]),
+        "QSECOFR",
+        None,
+        std::slice::from_ref(&lib),
+    )
+    .await
+    .unwrap();
+    let src = r#"**FREE
+ctl-opt dftactgrp(*no);
+dcl-pr sub;
+end-pr;
+dsply 'start';
+monitor;
+  sub();
+  dsply 'sub returned';
+on-excp 'CPF9898';
+  dsply 'caught from sub';
+endmon;
+monitor;
+  snd-msg *escape %msg('CPF9898' : 'QCPFMSG' : 'main');
+  dsply 'after main';
+on-excp 'CPF9898';
+  dsply 'caught in main';
+endmon;
+dsply 'end';
+*inlr = *on;
+
+dcl-proc sub;
+  monitor;
+    snd-msg *escape %msg('CPF9898' : 'QCPFMSG' : 'sub');
+    dsply 'after sub';
+  on-excp 'CPF9898';
+    dsply 'caught in sub';
+  endmon;
+end-proc;
+"#;
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        Some(id.to_string()),
+        None,
+        None,
+        "SNDESC".into(),
+        src.into(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.messages, ["start", "caught from sub"]);
+    let e = r.error.map(|e| format!("{e:#}")).unwrap_or_default();
+    assert!(e.contains("CPF9898"), "{e}");
 }
 
 /// QSYS2.JOBLOG_INFO('*') in a `system` job (PUB400 2026-10-28,
