@@ -20,7 +20,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04-arm
     env:
-      IMAGE: ghcr.io/kyleturley-cyber/as4tainr
+      IMAGE: ghcr.io/as4tainr/as4tainr
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v5
@@ -45,7 +45,7 @@ jobs:
             ${{ env.IMAGE }}:main
             ${{ env.IMAGE }}:sha-${{ steps.short.outputs.sha }}
           labels: |
-            org.opencontainers.image.source=https://github.com/kyleturley-cyber/AS4tainr
+            org.opencontainers.image.source=https://github.com/as4tainr/AS4tainr
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha
