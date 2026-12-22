@@ -8284,6 +8284,17 @@ impl<'a> Machine<'a> {
         self.bufs.own = s;
     }
 
+    /// The heap storage the call allocated in, taken out of it (to stay
+    /// with its activation group).
+    pub fn take_heap(&mut self) -> super::mem::Heap {
+        std::mem::take(&mut self.bufs.heap)
+    }
+
+    /// The activation group's heap storage, for the call to use.
+    pub fn set_heap(&mut self, h: super::mem::Heap) {
+        self.bufs.heap = h;
+    }
+
     /// Call an exported procedure of this module with values (CALLPRC
     /// from a CL procedure): parameters passed by reference come back with
     /// what the procedure left in them; the return value.

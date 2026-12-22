@@ -1026,13 +1026,60 @@ pub async fn call_procedure(
             m.user_inz()?;
             m.psds_start();
         }
+        // Heap storage the activation group's earlier calls allocated is
+        // still there: it is freed only when the group ends (ILE RPG
+        // Reference, Memory Management Operations), and the module's
+        // static storage may point to it.
+        let (heap, owned) = take_group_heap(&job_key, &group);
+        m.set_heap(heap);
         let globals = prog.globals.len();
         interp::take_result_sets();
-        let (back, ret) = m.call_exported(&sym, args)?;
+        let r = m.call_exported(&sym, args);
+        if owned {
+            keep_group_heap(&job_key, &group, m.take_heap());
+        }
+        let (back, ret) = r?;
         crate::ile::keep_activation(&job_key, &group, &unit, m.storage(globals));
         Ok((back, ret, std::mem::take(&mut m.messages), interp::take_result_sets()))
     })
     .await?
+}
+
+/// The heap storage of a job's activation groups between calls of their
+/// service programs' procedures (`call_procedure`), by (job key, group):
+/// None while a call has it (a call nested in it, or one at the same time
+/// under the same key, gets a heap of its own that is not kept).
+type GroupHeaps = HashMap<(String, String), Option<mem::Heap>>;
+static GROUP_HEAPS: std::sync::Mutex<Option<GroupHeaps>> = std::sync::Mutex::new(None);
+
+/// The activation group's heap for a call: (heap, whether the call has
+/// the group's own heap and gives it back with `keep_group_heap`).
+fn take_group_heap(job: &str, group: &str) -> (mem::Heap, bool) {
+    let mut g = GROUP_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = g
+        .get_or_insert_with(HashMap::new)
+        .entry((job.to_string(), group.to_string()))
+        .or_insert_with(|| Some(mem::Heap::default()));
+    match slot.take() {
+        Some(h) => (h, true),
+        None => (mem::Heap::default(), false),
+    }
+}
+
+/// The group's heap back after the call that had it.
+fn keep_group_heap(job: &str, group: &str, heap: mem::Heap) {
+    let mut g = GROUP_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(HashMap::new)
+        .insert((job.to_string(), group.to_string()), Some(heap));
+}
+
+/// The end of activation groups (RCLACTGRP, the end of the job): their
+/// heap storage is freed.
+pub fn end_group_heaps(job: &str, groups: &crate::ile::Groups) {
+    let mut g = GROUP_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = g.as_mut() {
+        m.retain(|(j, grp), _| !(j == job && groups.covers(grp)));
+    }
 }
 
 /// The source of an RPG program kept as a file in AS4TAINR_PGM_PATH (the
