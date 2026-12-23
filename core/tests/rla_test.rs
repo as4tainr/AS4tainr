@@ -27189,6 +27189,65 @@ dsply ('CALL ' + %char(sqlcode) + ' ' + b + '|');
     );
 }
 
+/// CAST(c AS VARCHAR(10)) and VARCHAR(c) of a CHAR(5) column holding 'AB'
+/// keep its trailing blanks: 5 long, '[AB   ]' between brackets.
+#[tokio::test]
+async fn cast_and_varchar_of_a_char_value_keep_its_trailing_blanks() {
+    use as4tainr_core::rpg;
+    let url = require_db!();
+    let (_client, lib) = setup(&url).await;
+    let src = r#"**free
+ctl-opt dftactgrp(*no);
+dcl-s n1 int(10);
+dcl-s n2 int(10);
+dcl-s n3 int(10);
+dcl-s n4 int(10);
+dcl-s n5 int(10);
+dcl-s t1 varchar(40);
+exec sql set option commit = *none;
+exec sql drop table LIB/GNVT;
+exec sql create table LIB/GNVT (k int, v varchar(10), c char(5),
+  w varchar(10), x varchar(10));
+exec sql insert into LIB/GNVT values (1, 'AB  ', 'AB', null, 'AB'),
+  (2, 'AB', 'AB', null, 'AB ');
+dsply ('INS ' + %char(sqlcode));
+exec sql select length(c concat c), length(c concat 'x'),
+  length(c concat v), length(v concat c),
+  length(cast(c as varchar(10))), '[' concat cast(c as varchar(10)) concat ']'
+  into :n1, :n2, :n3, :n4, :n5, :t1 from LIB/GNVT where k = 1;
+dsply ('CAT ' + %char(sqlcode) + ' ' + %char(n1) + ' ' + %char(n2) + ' '
+    + %char(n3) + ' ' + %char(n4) + ' ' + %char(n5) + ' ' + t1);
+exec sql drop table LIB/GNVF;
+exec sql create table LIB/GNVF (v varchar(10), c char(5));
+exec sql insert into LIB/GNVF values ('AB  ', 'AB');
+exec sql select length(varchar(c)) into :n4 from LIB/GNVF;
+dsply ('FN2 ' + %char(sqlcode) + ' ' + %char(n4));
+*inlr = *on;
+"#
+    .replace("LIB/", &format!("{lib}/"));
+    let r = rpg::call(
+        &url,
+        vec![lib.clone()],
+        "QSECOFR".into(),
+        None,
+        None,
+        None,
+        "SQLCASTVC".into(),
+        src,
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // Expected values: PUB400, IBM i 7.5, 2026-12-20
+    // (tools/golden/sql-varchar-pad-space.txt t10_run_vc: "INS 0",
+    // "CAT 0 10 6 9 9 5 [AB   ]"; t10_run_vs: LENGTH(VARCHAR(c)), the
+    // fourth value of "FN2 0 2 4 10 5 4 4", alone here; the tables made
+    // in QTEMP there and in the test library here, each line written to
+    // a stream file there and shown with DSPLY here).
+    assert_eq!(r.messages, ["INS 0", "CAT 0 10 6 9 9 5 [AB   ]", "FN2 0 5"]);
+}
+
 /// Positioned UPDATE and DELETE (Db2 for i SQL Reference, UPDATE and
 /// DELETE: WHERE CURRENT OF cursor changes the row the cursor is on;
 /// SQLCODE -508 when it is not on a row).
