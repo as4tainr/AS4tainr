@@ -193,6 +193,11 @@ where
     let engine = async move {
         crate::mapepire::serve(&client, &env, &user, libl, legacy, engine_in, engine_out).await
     };
+    // A Ping is answered with a Pong of the same payload (RFC 6455
+    // sections 5.5.2 and 5.5.3), while a request runs too: clients close a
+    // connection whose pings go unanswered (mapepire-python's websockets
+    // after 20 seconds and 20 more).
+    let (pings, mut pinged) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
     let reader = async move {
         let mut to_engine = to_engine;
         loop {
@@ -204,6 +209,10 @@ where
                     to_engine.write_all(b"\n").await?;
                     to_engine.flush().await?;
                 }
+                Ok(crate::web::ws::Message::Ping(p)) => {
+                    // A full queue: the writer has Pongs still to send.
+                    let _ = pings.try_send(p);
+                }
                 Ok(crate::web::ws::Message::Close) | Err(_) => break,
                 Ok(_) => {}
             }
@@ -213,8 +222,18 @@ where
     };
     let writer = async move {
         let mut lines = tokio::io::BufReader::new(from_engine).lines();
-        while let Some(l) = lines.next_line().await? {
-            crate::web::ws::send_text(&mut wr, &l).await?;
+        let mut open = true;
+        loop {
+            tokio::select! {
+                l = lines.next_line() => match l? {
+                    Some(l) => crate::web::ws::send_text(&mut wr, &l).await?,
+                    None => break,
+                },
+                p = pinged.recv(), if open => match p {
+                    Some(p) => crate::web::ws::send_pong(&mut wr, &p).await?,
+                    None => open = false,
+                },
+            }
             wr.flush().await?;
         }
         let _ = crate::web::ws::send_close(&mut wr).await;

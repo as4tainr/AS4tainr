@@ -34577,6 +34577,108 @@ async fn mapepire_server_over_websockets() {
 }
 
 #[tokio::test]
+async fn mapepire_server_answers_a_ping_while_a_request_runs() {
+    // RFC 6455 section 5.5.2: an endpoint that receives a Ping sends a Pong
+    // "as soon as is practical", and section 5.5.3: the Pong carries the
+    // Ping's application data. mapepire-python's client (websockets) pings
+    // every 20 seconds and closes the connection when no Pong comes, so a
+    // request that runs longer than that must not hold the Pong back.
+    use as4tainr_core::users;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = require_db!();
+    let client = runtime::connect_db(&url).await.unwrap();
+    catalog::init(&client).await.unwrap();
+    let name = format!("P{}", std::process::id() % 1_000_000);
+    users::delete(&client, &name).await.unwrap();
+    users::create(
+        &client,
+        users::NewProfile {
+            name: name.clone(),
+            password: users::NewPassword::SameAsProfile,
+            expired: false,
+            enabled: true,
+            usrcls: "*PGMR".into(),
+            special: users::class_special_authorities("*PGMR"),
+            curlib: "QGPL".into(),
+            text: String::new(),
+            inlpgm: users::DEFAULT_INLPGM.into(),
+            inlmnu: users::DEFAULT_INLMNU.into(),
+        },
+    )
+    .await
+    .unwrap();
+    let auth = as4tainr_core::web::ws::base64(format!("{name}:{name}").as_bytes());
+    let (mut c, s) = tokio::io::duplex(1 << 16);
+    let u = url.clone();
+    let srv = tokio::spawn(async move { as4tainr_core::mapepire_ws::connection(&u, s).await });
+    c.write_all(
+        format!(
+            "GET /db/ HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Basic {auth}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut head = String::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with("\r\n\r\n") {
+        c.read_exact(&mut b).await.unwrap();
+        head.push(b[0] as char);
+    }
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    // A masked client frame (RFC 6455 section 5.2) of opcode op.
+    let frame = |op: u8, p: &[u8]| {
+        let mask = [9u8, 8, 7, 6];
+        let mut f = vec![0x80 | op, 0x80 | p.len() as u8];
+        f.extend_from_slice(&mask);
+        f.extend(p.iter().enumerate().map(|(i, x)| x ^ mask[i % 4]));
+        f
+    };
+    // The first byte (FIN and opcode) and payload of a server frame.
+    let recv = async |c: &mut tokio::io::DuplexStream| -> (u8, Vec<u8>) {
+        let mut h = [0u8; 2];
+        c.read_exact(&mut h).await.unwrap();
+        let len = match h[1] & 0x7f {
+            126 => {
+                let mut l = [0u8; 2];
+                c.read_exact(&mut l).await.unwrap();
+                u16::from_be_bytes(l) as usize
+            }
+            n => n as usize,
+        };
+        let mut p = vec![0u8; len];
+        c.read_exact(&mut p).await.unwrap();
+        (h[0], p)
+    };
+    // A CL request that runs 3 seconds, then a Ping while it runs.
+    c.write_all(&frame(
+        0x1,
+        br#"{"id":"d","type":"cl","cmd":"DLYJOB DLY(3)"}"#,
+    ))
+    .await
+    .unwrap();
+    c.write_all(&frame(0x9, b"hb")).await.unwrap();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), recv(&mut c)).await;
+    // FIN and opcode 0xA (Pong) with the Ping's data, before the reply.
+    assert_eq!(
+        first.ok(),
+        Some((0x8A, b"hb".to_vec())),
+        "no Pong while the request ran"
+    );
+    let (op, reply) = recv(&mut c).await;
+    assert_eq!(op, 0x81);
+    let reply = String::from_utf8(reply).unwrap();
+    assert!(reply.contains(r#""id":"d""#), "{reply}");
+    c.write_all(&frame(0x1, br#"{"id":"x","type":"exit"}"#))
+        .await
+        .unwrap();
+    let _ = recv(&mut c).await;
+    drop(c);
+    let _ = srv.await;
+    users::delete(&client, &name).await.unwrap();
+}
+
+#[tokio::test]
 async fn attr_of_qsys_lib_objects() {
     // PASE attr of QSYS.LIB paths (PUB400 2026-11-10, verify72 s72_attr:
     // a member OBJTYPE=*MBR, a source file OBJTYPE=*FILE DATA_SIZE=16384);
