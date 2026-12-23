@@ -995,6 +995,7 @@ pub fn end_activations(job: &str, groups: &Groups) -> usize {
         }
     }
     crate::ovr::end_groups(job, |g| groups.covers(g));
+    crate::rpg::end_group_heaps(job, groups);
     n + crate::rpg::interp::end_programs(job, groups)
 }
 

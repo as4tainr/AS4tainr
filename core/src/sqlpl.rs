@@ -2674,11 +2674,29 @@ async fn call_external_procedure(
             name: name.clone(),
         },
     );
+    // The service program is active in the calling job (its static and
+    // heap storage are that job's): the session's job key, as the SQL
+    // session was given it (`Session::set_context`).
+    let job = match env
+        .session
+        .exec(
+            env.catalog,
+            "SELECT current_setting('as4tainr.job_key', true)",
+        )
+        .await
+    {
+        Ok(crate::sql::Exec::Rows { rows, .. }) => rows
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next().flatten())
+            .filter(|k| !k.is_empty()),
+        _ => None,
+    };
     let (back, _ret, _msgs, sets) = crate::rpg::call_procedure(
         env.database_url,
         env.libl.to_vec(),
         env.user.to_string(),
-        None,
+        job,
         format!("{lib}/{name}"),
         binding,
         "*DFTACTGRP".to_string(),

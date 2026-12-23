@@ -1242,13 +1242,25 @@ impl<'a> Machine<'a> {
         Ok(a(&self.str_at(p, None)?.chars()?))
     }
 
-    /// The errno variable: 4 bytes of heap storage per program run.
+    /// The errno variable: 4 bytes of heap storage per program run, or
+    /// one block for a kept heap (a service program's activation group,
+    /// which would otherwise get a new one at each call).
     fn errno_ptr(&mut self) -> Value {
-        let h = match self.errno_block {
+        let kept = self.bufs.heap.is_kept();
+        let have = if kept {
+            self.bufs.heap.errno
+        } else {
+            self.errno_block
+        };
+        let h = match have {
             Some(h) => h,
             None => {
                 let h = self.bufs.heap.alloc(4);
-                self.errno_block = Some(h);
+                if kept {
+                    self.bufs.heap.errno = Some(h);
+                } else {
+                    self.errno_block = Some(h);
+                }
                 h
             }
         };

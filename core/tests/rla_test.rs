@@ -29351,6 +29351,231 @@ end-proc;
     assert_eq!(m, "Procedure ECHO ran: T = done, CO = abc:hello world.");
 }
 
+/// Heap storage a service program's procedure allocated, called as an
+/// SQL external procedure, is still there at the job's next call: the
+/// pointer the module keeps in its static storage reaches it. ILE RPG
+/// Reference, "Memory Management Operations" (IBM i 7.5,
+/// https://www.ibm.com/docs/en/ssw_ibm_i_75/rzasd/mmop.htm, read
+/// 2026-12-22): "Storage is implicitly freed when the activation group
+/// ends", and "The storage will not be freed until the activation group
+/// ends". Source: golden capture tools/golden/sql-external-procedure-heap.txt
+/// (PUB400, IBM i 7.5, 2026-12-22): t11b_run_hp1, SETP then GETP in one
+/// job, "GETP 0 [HELLO]"; t11b_run_hp2, GETP in a new job, "[NULL ]" (the
+/// static storage is the job's). XMLSERVICE's stateless calls keep their
+/// buffers so from one CALL to the next.
+#[tokio::test]
+async fn heap_storage_of_a_service_program_lasts_between_sql_calls() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    use as4tainr_core::sql::Outcome as SqlOut;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    source::create_file(&client, &lib, "QRPGLESRC", "")
+        .await
+        .unwrap();
+    let text = "**FREE
+ctl-opt nomain;
+dcl-s p pointer;
+dcl-s buf char(5) based(p);
+dcl-proc setp export;
+  dcl-pi *n;
+    v char(5);
+  end-pi;
+  p = %alloc(5);
+  buf = v;
+end-proc;
+dcl-proc getp export;
+  dcl-pi *n;
+    v char(5);
+  end-pi;
+  v = buf;
+end-proc;
+";
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QRPGLESRC".into(),
+            name: "HEAPMOD".into(),
+            srctype: "RPGLE".into(),
+            text: String::new(),
+            source: text.into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    for c in [
+        format!("CRTRPGMOD MODULE({lib}/HEAPMOD)"),
+        format!("CRTSRVPGM SRVPGM({lib}/HEAPSRV) MODULE({lib}/HEAPMOD) EXPORT(*ALL)"),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    let libl = vec![lib.clone()];
+    for p in ["SETP (IN V CHAR(5))", "GETP (INOUT V CHAR(5))"] {
+        let name = &p[..4];
+        as4tainr_core::ddl::try_run(
+            &url,
+            "QSECOFR",
+            &libl,
+            Some(lib.clone()),
+            &mut None,
+            &format!(
+                "CREATE PROCEDURE {lib}.{p} LANGUAGE RPGLE \
+                 EXTERNAL NAME '{lib}/HEAPSRV({name})' PARAMETER STYLE GENERAL"
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    // A job of its own: its activation group is not another test's.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("H{}", &lib[1..]),
+        "QSECOFR",
+        Some(&lib),
+        &libl,
+    )
+    .await
+    .unwrap();
+    let call = |sql: &'static str| {
+        let (client, url, libl, lib, id) = (&client, &url, &libl, lib.clone(), id.to_string());
+        async move {
+            as4tainr_core::sql::run_as(client, url, libl, "QSECOFR", Some(lib), Some(id), sql)
+                .await
+                .unwrap()
+        }
+    };
+    call("CALL SETP('HELLO')").await;
+    let SqlOut::Message(m) = call("CALL GETP('xxxxx')").await else {
+        panic!("GETP gave no message")
+    };
+    assert_eq!(m, "Procedure GETP ran: V = HELLO.");
+}
+
+/// The same storage between a CL program's bound calls: CALLPRC of the
+/// procedure that allocates and keeps the pointer, then CALLPRC of the
+/// one that reads through it, in one activation group. ILE RPG Reference,
+/// "Memory Management Operations" (IBM i 7.5,
+/// https://www.ibm.com/docs/en/ssw_ibm_i_75/rzasd/mmop.htm, read
+/// 2026-12-22): "The storage will not be freed until the activation group
+/// ends". Source: golden capture tools/golden/sql-external-procedure-heap.txt
+/// (PUB400, IBM i 7.5, 2026-12-23): t12_run_hcl, the same CL program
+/// (gnhcl.clle: CALLPRC of SETP, then of GETP, in the named group
+/// GNHPGRP) sends "GETP [HELLO]".
+#[tokio::test]
+async fn heap_storage_of_a_service_program_lasts_between_cl_bound_calls() {
+    use as4tainr_core::commands::{Environment, Job};
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let libl = vec![lib.clone()];
+    // A job of its own: its activation group is not another test's.
+    let id = as4tainr_core::jobs::start_interactive(
+        &client,
+        &format!("C{}", &lib[1..]),
+        "QSECOFR",
+        Some(&lib),
+        &libl,
+    )
+    .await
+    .unwrap();
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: libl.clone(),
+        display: None,
+        id: Some(id),
+        calls: Default::default(),
+    };
+    source::create_file(&client, &lib, "QRPGLESRC", "")
+        .await
+        .unwrap();
+    source::create_file(&client, &lib, "QCLSRC", "")
+        .await
+        .unwrap();
+    let rpg = "**FREE
+ctl-opt nomain;
+dcl-s p pointer;
+dcl-s buf char(5) based(p);
+dcl-proc setp export;
+  dcl-pi *n;
+    v char(5);
+  end-pi;
+  p = %alloc(5);
+  buf = v;
+end-proc;
+dcl-proc getp export;
+  dcl-pi *n;
+    v char(5);
+  end-pi;
+  v = buf;
+end-proc;
+";
+    let cl = "PGM
+  DCL VAR(&S) TYPE(*CHAR) LEN(5) VALUE('HELLO')
+  DCL VAR(&V) TYPE(*CHAR) LEN(5) VALUE('xxxxx')
+  CALLPRC PRC('SETP') PARM((&S))
+  CALLPRC PRC('GETP') PARM((&V))
+  SNDPGMMSG MSG('GETP [' *CAT &V *CAT ']')
+ENDPGM
+";
+    for (file, name, t, text) in [
+        ("QRPGLESRC", "HEAPMOD", "RPGLE", rpg),
+        ("QCLSRC", "CLHEAP", "CLLE", cl),
+    ] {
+        source::put_member(
+            &client,
+            &source::Member {
+                library: lib.clone(),
+                file: file.into(),
+                name: name.into(),
+                srctype: t.into(),
+                text: String::new(),
+                source: text.into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    for c in [
+        format!("CRTRPGMOD MODULE({lib}/HEAPMOD)"),
+        format!("CRTSRVPGM SRVPGM({lib}/HEAPSRV) MODULE({lib}/HEAPMOD) EXPORT(*ALL)"),
+        format!("CRTCLMOD MODULE({lib}/CLHEAP)"),
+        format!(
+            "CRTPGM PGM({lib}/CLHEAP) MODULE({lib}/CLHEAP) BNDSRVPGM({lib}/HEAPSRV) ACTGRP(HEAPGRP)"
+        ),
+    ] {
+        cl_cmd(&mut job, c).await.unwrap();
+    }
+    let out = cl_cmd(&mut job, format!("CALL PGM({lib}/CLHEAP)"))
+        .await
+        .unwrap();
+    assert!(out.iter().any(|m| m.contains("GETP [HELLO]")), "{out:?}");
+}
+
 /// C runtime functions XMLSERVICE calls (ILE C/C++ Runtime Library
 /// Functions): vsprintf with a va_list built in RPG the way XMLSERVICE's
 /// cpyOutFmt builds it (two pointers, the second to the double), %f with
