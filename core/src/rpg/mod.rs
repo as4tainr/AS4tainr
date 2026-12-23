@@ -1059,7 +1059,7 @@ fn take_group_heap(job: &str, group: &str) -> (mem::Heap, bool) {
     let slot = g
         .get_or_insert_with(HashMap::new)
         .entry((job.to_string(), group.to_string()))
-        .or_insert_with(|| Some(mem::Heap::default()));
+        .or_insert_with(|| Some(mem::Heap::kept()));
     match slot.take() {
         Some(h) => (h, true),
         None => (mem::Heap::default(), false),

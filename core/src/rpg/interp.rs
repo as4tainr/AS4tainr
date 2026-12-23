@@ -334,7 +334,7 @@ pub struct Machine<'a> {
     ptr_fault: std::cell::RefCell<Option<String>>,
     /// Heap blocks holding OPTIONS(*STRING) arguments of calls running.
     temp_strings: Vec<usize>,
-    /// The heap block of errno (C runtime).
+    /// The heap block of errno (C runtime), outside a kept heap.
     errno_block: Option<usize>,
     /// The heap is the caller's: a program called in the caller's
     /// activation group shares its heap (ILE Concepts: the default heap
@@ -6918,13 +6918,7 @@ impl<'a> Machine<'a> {
         }
         // The OPTIONS(*STRING) copies last as long as the call.
         for h in self.temp_strings.split_off(mark) {
-            if let (Some(f), Some(b)) = (
-                self.bufs.heap.freed.get_mut(h),
-                self.bufs.heap.blocks.get_mut(h),
-            ) {
-                *f = true;
-                *b = Vec::new();
-            }
+            self.bufs.heap.release(h);
         }
         r
     }
