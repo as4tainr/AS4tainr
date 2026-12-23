@@ -1,7 +1,9 @@
-# Captures: heap storage a service program allocated, called as an SQL external procedure twice in one job and once in a new job (t11_*: 2026-12-22).
+# Captures: heap storage a service program allocated, called as an SQL external procedure twice in one job and once in a new job (t11_*, t11b_*: 2026-12-22), and by a CL program's bound calls (CALLPRC) in one activation group (t12_*: 2026-12-23).
 # Run: GOLDEN_LIB=<library> GOLDEN_HOME=/home/<user> tools/golden/golden.sh -l tools/golden/sql-external-procedure-heap.txt -f tools/golden/sql-external-procedure-heap
 t11b_crt_hpm|!system -q "DLTSRVPGM SRVPGM(@LIB@/GNHPSRV)"; system "CRTRPGMOD MODULE(@LIB@/GNHPM) SRCSTMF('@HOME@/gld/gnhpm.rpgle')" && system "CRTSRVPGM SRVPGM(@LIB@/GNHPSRV) MODULE(@LIB@/GNHPM) EXPORT(*ALL)"; echo "crtsrvpgm=$?"
 t11_crt_proc|!system -q "RUNSQL SQL('DROP PROCEDURE @LIB@.GNSETP') COMMIT(*NONE)"; system -q "RUNSQL SQL('DROP PROCEDURE @LIB@.GNGETP') COMMIT(*NONE)"; system "RUNSQL SQL('CREATE PROCEDURE @LIB@.GNSETP (INOUT V CHAR(5)) LANGUAGE RPGLE EXTERNAL NAME ''@LIB@/GNHPSRV(SETP)'' PARAMETER STYLE GENERAL') COMMIT(*NONE)"; system "RUNSQL SQL('CREATE PROCEDURE @LIB@.GNGETP (INOUT V CHAR(5)) LANGUAGE RPGLE EXTERNAL NAME ''@LIB@/GNHPSRV(GETP)'' PARAMETER STYLE GENERAL') COMMIT(*NONE)"
 t11_crt_hpc|!system -q "DLTPGM PGM(@LIB@/GNHPC)"; system "CRTSQLRPGI OBJ(@LIB@/GNHPC) SRCSTMF('@HOME@/gld/gnhpc.rpgle') COMMIT(*NONE) OBJTYPE(*PGM)"
 t11b_run_hp1|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNHPC) PARM('S' '@LIB@')"; cat gn1.out; rm -f gn1.out
 t11b_run_hp2|!cd @HOME@/gld && rm -f gn1.out && system "CALL PGM(@LIB@/GNHPC) PARM('S' '@LIB@')" && system "CALL PGM(@LIB@/GNHPC) PARM('G' '@LIB@')"; cat gn1.out; rm -f gn1.out
+t12_crt_hcl|!system -q "DLTPGM PGM(@LIB@/GNHCL)"; system "CRTCLMOD MODULE(@LIB@/GNHCL) SRCSTMF('@HOME@/gld/gnhcl.clle')" && system "CRTPGM PGM(@LIB@/GNHCL) MODULE(@LIB@/GNHCL) BNDSRVPGM(@LIB@/GNHPSRV) ACTGRP(GNHPGRP)"; echo "crtpgm=$?"
+t12_run_hcl|CALL PGM(@LIB@/GNHCL)

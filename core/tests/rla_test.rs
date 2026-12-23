@@ -29474,9 +29474,10 @@ end-proc;
 /// "Memory Management Operations" (IBM i 7.5,
 /// https://www.ibm.com/docs/en/ssw_ibm_i_75/rzasd/mmop.htm, read
 /// 2026-12-22): "The storage will not be freed until the activation group
-/// ends"; the capture tools/golden/sql-external-procedure-heap.txt
-/// (PUB400, IBM i 7.5, 2026-12-22, t11b_run_hp1: "GETP 0 [HELLO]") shows
-/// these procedures give it back so.
+/// ends". Source: golden capture tools/golden/sql-external-procedure-heap.txt
+/// (PUB400, IBM i 7.5, 2026-12-23): t12_run_hcl, the same CL program
+/// (gnhcl.clle: CALLPRC of SETP, then of GETP, in the named group
+/// GNHPGRP) sends "GETP [HELLO]".
 #[tokio::test]
 async fn heap_storage_of_a_service_program_lasts_between_cl_bound_calls() {
     use as4tainr_core::commands::{Environment, Job};
