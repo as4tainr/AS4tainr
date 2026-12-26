@@ -2419,6 +2419,9 @@ impl<'a> Machine<'a> {
             );
         }
         let mut open = OpenFile::new(fref.clone());
+        if blocks_input(self.prog, i) {
+            open = open.with_blocking();
+        }
         if update {
             let (lib, pf) = self.block(crate::catalog::physical_file_of(
                 self.io.client,
@@ -10008,6 +10011,86 @@ impl Drop for Machine<'_> {
             }
         }
     }
+}
+
+/// Whether the compiler blocks a file's input records (ILE RPG Reference,
+/// "BLOCK(*YES |*NO)", IBM i 7.5,
+/// https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-blockyes-no, read
+/// 2026-11-25): a DISK file for input only (I with no A), with no RECNO and
+/// no BLOCK(*NO), on which the program uses no READE or READPE, nor SETLL,
+/// SETGT or CHAIN unless BLOCK(*YES) is given. (Its other condition, one
+/// record format, holds for every file here.) A file operation on a name
+/// that is none of the program's files or formats (a LIKEFILE parameter)
+/// could be on any of them, so then no file is blocked; CLOSE *ALL and
+/// UNLOCK of a data area are not on a file's reads. The record formats of
+/// printer and display files count as their files (PUB400 7.5's compiler
+/// blocks a file read in a program that writes a printer file's record
+/// format and has CLOSE *ALL: tools/golden/record-blocking.txt, RNF7086).
+/// A file under commitment control (COMMIT) is not blocked here, though
+/// the compiler blocks it too (the same capture): its records come from
+/// the commitment definition's session, and reading them a record at a
+/// time gives the records as they are, never older ones
+/// (docs/fidelity-gaps.md).
+fn blocks_input(prog: &Program, i: usize) -> bool {
+    let Some(fi) = prog.files.get(i) else {
+        return false;
+    };
+    let d = &fi.decl;
+    let kw = |n: &str| crate::rpg::ast::keyword(&d.keywords, n);
+    let block = kw("BLOCK").and_then(|k| k.args.first().map(|a| a.trim().to_ascii_uppercase()));
+    if d.device != "DISK"
+        || d.usage != 'I'
+        || d.add
+        || kw("RECNO").is_some()
+        || kw("COMMIT").is_some()
+    {
+        return false;
+    }
+    if block.as_deref() == Some("*NO") {
+        return false;
+    }
+    let positioning_allowed = block.as_deref() == Some("*YES");
+    let mut routines: Vec<&crate::rpg::code::Routines> = vec![&prog.routines];
+    for p in prog.procs.values() {
+        routines.push(&p.routines);
+        if let Some((_, r)) = &p.on_exit {
+            routines.push(r);
+        }
+    }
+    let code = routines.into_iter().flat_map(|r| {
+        [&r.detail, &r.total]
+            .into_iter()
+            .chain(r.subroutines.values())
+    });
+    for c in code {
+        for ins in c.iter() {
+            let Ins::Stmt(Stmt::File { op, file, .. }) = &ins.ins else {
+                continue;
+            };
+            // A file or one of its record formats, a printer or display
+            // file's too (WRITE DETAIL, EXFMT SCREEN1).
+            let Some(target) = prog.file_index(file) else {
+                match op {
+                    // CLOSE *ALL, and UNLOCK of a data area: no file's
+                    // reads.
+                    FileOp::Close | FileOp::Open if file.eq_ignore_ascii_case("*ALL") => continue,
+                    FileOp::Unlock => continue,
+                    _ => return false,
+                }
+            };
+            if target != i {
+                continue;
+            }
+            match op {
+                FileOp::ReadE | FileOp::ReadPE => return false,
+                FileOp::SetLL | FileOp::SetGT | FileOp::Chain if !positioning_allowed => {
+                    return false
+                }
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]

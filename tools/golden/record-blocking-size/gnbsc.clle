@@ -1,0 +1,6 @@
+/* Runs GNBS3 under commitment control (CL reference, STRCMTCTL). */
+PGM
+  STRCMTCTL LCKLVL(*CHG) CMTSCOPE(*JOB)
+  CALL PGM(GNBS3)
+  ENDCMTCTL
+ENDPGM
