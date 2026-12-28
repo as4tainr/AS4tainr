@@ -558,9 +558,8 @@ impl Machine<'_> {
             // The buffer goes for good (a freed block otherwise stays
             // readable).
             if let Ok((b, _)) = self.addr(&block, 0) {
-                let _ = self.dealloc(&block);
-                if let Some(x) = self.bufs.get_mut(b) {
-                    *x = Vec::new();
+                if let Some(h) = b.checked_sub(crate::rpg::mem::HEAP_BASE) {
+                    self.bufs.heap.release(h);
                 }
             }
             let rc = match r? {

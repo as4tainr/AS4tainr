@@ -1,0 +1,10 @@
+PGM
+/* Bound calls of the service program GNHPSRV: SETP allocates heap     */
+/* storage and keeps the pointer in a global, GETP reads through it,    */
+/* in one activation group.                                             */
+  DCL VAR(&S) TYPE(*CHAR) LEN(5) VALUE('HELLO')
+  DCL VAR(&V) TYPE(*CHAR) LEN(5) VALUE('xxxxx')
+  CALLPRC PRC('SETP') PARM((&S))
+  CALLPRC PRC('GETP') PARM((&V))
+  SNDPGMMSG MSG('GETP [' *CAT &V *CAT ']')
+ENDPGM

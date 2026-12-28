@@ -756,13 +756,7 @@ impl<'a> Machine<'a> {
                     return self.cee_end(name, g(1), Some(Cond(2502, "the heap ID is not valid")));
                 };
                 for b in blocks {
-                    if let (Some(f), Some(x)) = (
-                        self.bufs.heap.freed.get_mut(b),
-                        self.bufs.heap.blocks.get_mut(b),
-                    ) {
-                        *f = true;
-                        *x = Vec::new();
-                    }
+                    self.bufs.heap.release(b);
                 }
                 self.cee_end(name, g(1), None)
             }

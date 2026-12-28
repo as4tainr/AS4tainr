@@ -173,11 +173,9 @@ impl<'a> Machine<'a> {
         if !(HEAP_BASE..LENT_BASE).contains(&buf) || off != 0 {
             bail!("RNQ0426: the pointer for DEALLOC does not address heap storage from ALLOC or %ALLOC.");
         }
-        let h = buf - HEAP_BASE;
-        if self.bufs.heap.freed[h] {
+        if !self.bufs.heap.free(buf - HEAP_BASE) {
             bail!("RNQ0426: the heap storage for DEALLOC was already freed.");
         }
-        self.bufs.heap.freed[h] = true;
         Ok(())
     }
 

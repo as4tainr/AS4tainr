@@ -140,13 +140,83 @@ pub struct Heap {
     /// library, name, size (the buffer is whole pages). They go with the heap, so every module of the
     /// call sees them.
     pub spaces: Vec<(usize, String, String, usize)>,
+    /// The C runtime's errno (4 bytes) of a kept heap, the same one from
+    /// one call to the next (other heaps: one per program run).
+    pub errno: Option<usize>,
+    /// A heap kept from one call to the next until its activation group
+    /// ends (`rpg::call_procedure`): the storage DEALLOC frees keeps its
+    /// bytes only up to FREED_KEPT bytes and FREED_KEPT_BLOCKS blocks.
+    bounded: bool,
+    /// Blocks freed by DEALLOC that still hold their bytes, oldest first,
+    /// and those bytes (a bounded heap only).
+    freed_order: std::collections::VecDeque<usize>,
+    freed_bytes: usize,
 }
 
+/// What a kept heap keeps of freed storage: 16 MiB, in at most 65,536
+/// blocks. It would otherwise grow with every ALLOC and DEALLOC for the
+/// life of the job.
+pub const FREED_KEPT: usize = 16 << 20;
+pub const FREED_KEPT_BLOCKS: usize = 1 << 16;
+
 impl Heap {
+    /// A heap kept until its activation group ends.
+    pub fn kept() -> Heap {
+        Heap {
+            bounded: true,
+            ..Heap::default()
+        }
+    }
+
+    pub fn is_kept(&self) -> bool {
+        self.bounded
+    }
+
     pub fn alloc(&mut self, size: usize) -> usize {
         self.blocks.push(vec![0; size]);
         self.freed.push(false);
         self.blocks.len() - 1
+    }
+
+    /// DEALLOC of block h: false if it was freed already. Its bytes stay
+    /// readable (a program may read storage it has just freed); in a kept
+    /// heap only until FREED_KEPT bytes or FREED_KEPT_BLOCKS blocks of
+    /// storage freed after it are kept, then they go.
+    pub fn free(&mut self, h: usize) -> bool {
+        match self.freed.get_mut(h) {
+            Some(f) if !*f => *f = true,
+            _ => return false,
+        }
+        if !self.bounded {
+            return true;
+        }
+        self.freed_bytes += self.blocks.get(h).map_or(0, |b| b.len());
+        self.freed_order.push_back(h);
+        while self.freed_bytes > FREED_KEPT || self.freed_order.len() > FREED_KEPT_BLOCKS {
+            let Some(old) = self.freed_order.pop_front() else {
+                break;
+            };
+            if let Some(b) = self.blocks.get_mut(old) {
+                self.freed_bytes = self.freed_bytes.saturating_sub(b.len());
+                *b = Vec::new();
+            }
+        }
+        true
+    }
+
+    /// Block h freed and its bytes given up now (a call's temporary
+    /// storage, a discarded CEE heap's blocks).
+    pub fn release(&mut self, h: usize) {
+        if let (Some(f), Some(b)) = (self.freed.get_mut(h), self.blocks.get_mut(h)) {
+            if *f {
+                if let Some(i) = self.freed_order.iter().position(|&x| x == h) {
+                    self.freed_order.remove(i);
+                    self.freed_bytes = self.freed_bytes.saturating_sub(b.len());
+                }
+            }
+            *f = true;
+            *b = Vec::new();
+        }
     }
 }
 
