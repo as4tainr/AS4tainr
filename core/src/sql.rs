@@ -2258,6 +2258,38 @@ pub fn translate(sql: &str, is_library: &dyn Fn(&str) -> bool) -> Result<Transla
                                 _ => None,
                             }
                         };
+                        // CAST(x AS VARCHAR(n)) of a CHAR value keeps its
+                        // trailing blanks (PUB400, IBM i 7.5, 2026-12-20,
+                        // tools/golden/sql-varchar-pad-space.txt
+                        // t10_run_vc: of a CHAR(5) 'AB', LENGTH 5 and
+                        // '[AB   ]'); PostgreSQL's cast of a CHAR (bpchar)
+                        // value to varchar drops them, so the value goes
+                        // through as4tainr_svc.keep_blanks first. A
+                        // constant, NULL or a parameter marker alone is not
+                        // a CHAR value (and a marker keeps its type).
+                        let varying = match target.as_deref() {
+                            Some("VARCHAR") => true,
+                            Some("CHAR" | "CHARACTER") => next_non_space(&toks, a + 1)
+                                .and_then(|t| next_non_space(&toks, t + 1))
+                                .is_some_and(|v| word(&toks[v]).as_deref() == Some("VARYING")),
+                            _ => false,
+                        };
+                        let operand: Vec<&Tok> = toks[o + 1..a]
+                            .iter()
+                            .filter(|t| !matches!(t, Tok::Space(_)))
+                            .collect();
+                        let constant = match operand.as_slice() {
+                            [Tok::Str(_) | Tok::Number(_)] => true,
+                            [Tok::Punct(p)] => p == "?",
+                            [t] => word(t).as_deref() == Some("NULL"),
+                            _ => false,
+                        };
+                        if varying && !constant {
+                            out.push(Tok::Punct("CAST(as4tainr_svc.keep_blanks((".into()));
+                            close_with.push((a, ")) AS".into()));
+                            i = o + 1;
+                            continue;
+                        }
                         let rewrite = match target.as_deref() {
                             Some("INTEGER" | "INT" | "SMALLINT" | "BIGINT") => {
                                 Some(") AS numeric)) AS".to_string())

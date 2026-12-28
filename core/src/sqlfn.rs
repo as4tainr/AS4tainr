@@ -205,6 +205,9 @@ fn grants() -> String {
         "julian_day(date)",
         "julian_day(text)",
         "julian_day(timestamp)",
+        "keep_blanks(text)",
+        "keep_blanks(bpchar)",
+        "keep_blanks(anyelement)",
         "rand()",
         "rand(integer)",
         "date(date)",
@@ -215,6 +218,8 @@ fn grants() -> String {
         "date(numeric)",
         "varchar(text)",
         "varchar(text, integer)",
+        "varchar(bpchar)",
+        "varchar(bpchar, integer)",
         "varchar(numeric)",
         "varchar(smallint)",
         "varchar(integer)",
@@ -688,6 +693,16 @@ CREATE OR REPLACE FUNCTION as4tainr_svc.dayname(d timestamp) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.dayname(CAST(d AS date)) $as4tainr$;
 CREATE OR REPLACE FUNCTION as4tainr_svc.julian_day(d timestamp) RETURNS integer
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.julian_day(CAST(d AS date)) $as4tainr$;
+-- KEEP_BLANKS(v): v with its trailing blanks. A CHAR value (bpchar)
+-- becomes text with them, where PostgreSQL's cast of bpchar to text drops
+-- them (concat keeps them); text and values of other types come back as
+-- they are, so that any operand can go through it. Null stays null.
+CREATE OR REPLACE FUNCTION as4tainr_svc.keep_blanks(v text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT v $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.keep_blanks(v bpchar) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT concat(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.keep_blanks(v anyelement) RETURNS anyelement
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT v $as4tainr$;
 -- RAND([seed]): a floating point value from 0 to 1; a seed starts the
 -- series again.
 CREATE OR REPLACE FUNCTION as4tainr_svc.rand() RETURNS double precision
@@ -696,11 +711,18 @@ CREATE OR REPLACE FUNCTION as4tainr_svc.rand(seed integer) RETURNS double precis
 LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $as4tainr$
   SELECT setseed(CAST(seed AS double precision) / 2147483648.0); SELECT random() $as4tainr$;
 -- VARCHAR: a string cut to the length; numbers, dates, times and
--- timestamps as CHAR gives them, without padding.
+-- timestamps as CHAR gives them, without padding. A CHAR value keeps its
+-- trailing blanks (PUB400, IBM i 7.5, 2026-12-20,
+-- tools/golden/sql-varchar-pad-space.txt t10_run_vs: LENGTH(VARCHAR(c)) of
+-- a CHAR(5) 'AB' is 5), which PostgreSQL's cast of bpchar to text drops.
 CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT v $as4tainr$;
 CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v text, n integer) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT left(v, n) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v bpchar) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT concat(v) $as4tainr$;
+CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v bpchar, n integer) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT left(concat(v), n) $as4tainr$;
 CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v numeric) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $as4tainr$ SELECT as4tainr_svc.char(v) $as4tainr$;
 CREATE OR REPLACE FUNCTION as4tainr_svc.varchar(v smallint) RETURNS text
