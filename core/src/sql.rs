@@ -4219,311 +4219,6 @@ pub fn format_rows(
     (line(columns), rows.iter().map(|r| line(r)).collect())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tr(sql: &str) -> Translated {
-        translate(sql, &|n| n == "QGPL" || n == "MYLIB").unwrap()
-    }
-
-    // DB2 for i SQL reference: system naming LIB/FILE, SQL naming LIB.FILE.
-    #[test]
-    fn system_and_sql_naming() {
-        assert_eq!(
-            tr("select * from qgpl/custmast").sql,
-            "select * from \"qgpl\".\"custmast\""
-        );
-        assert_eq!(
-            tr("SELECT * FROM QGPL.CUSTMAST").sql,
-            "SELECT * FROM QGPL.CUSTMAST"
-        );
-        // Delimited names in system naming (Db2 for i SQL Reference,
-        // naming conventions), as ACS Data Transfer writes a file.
-        assert_eq!(
-            tr("SELECT * FROM \"QGPL\"/\"CUSTMAST\" FOR FETCH ONLY").sql,
-            "SELECT * FROM \"qgpl\".\"custmast\""
-        );
-        // Division stays division when the left side is not a library.
-        assert_eq!(
-            tr("select qty/2 from ordlin").sql,
-            "select qty/2 from ordlin"
-        );
-        // Quoted names: DB2 upper case, stored lower case here.
-        assert_eq!(
-            tr("select \"CUSNAM\" from \"CUSTMAST\"").sql,
-            "select \"cusnam\" from \"custmast\""
-        );
-    }
-
-    // DB2 for i SQL reference: special registers, CONCAT operator, scalar
-    // functions UCASE/LCASE, RRN, SYSIBM.SYSDUMMY1, isolation clause.
-    #[test]
-    fn fields_named_like_postgresql_system_columns() {
-        // CTID is a valid IBM i field name; in PostgreSQL ctid is a system
-        // column (PostgreSQL manual, "System Columns"), so as4tainr stores it
-        // as "~ctid".
-        assert_eq!(
-            tr("select ctid, name from mylib/contact where ctid > 3").sql,
-            "select \"~ctid\", name from \"mylib\".\"contact\" where \"~ctid\" > 3"
-        );
-        assert_eq!(crate::catalog::ibm_name("~ctid"), "CTID");
-    }
-
-    // Db2 for i SQL reference, CLOB/BLOB data types: a length with K, M
-    // or G (CLOB(10M)); large objects are text and bytea here.
-    #[test]
-    fn lob_types_in_cast() {
-        assert_eq!(
-            tr("select cast(x as clob(10M)), cast(y as blob(1K)), cast(z as dbclob) from t").sql,
-            "select cast(x as text), cast(y as bytea), cast(z as text) from t"
-        );
-    }
-
-    #[test]
-    fn decimal_arithmetic_types() {
-        // Db2 for i SQL Reference, decimal arithmetic; verify70
-        // q70_mapepire "ar".
-        let types: std::collections::HashMap<String, (u32, u32, bool)> = [
-            ("D".to_string(), (7, 2, true)),
-            ("I".to_string(), (11, 0, false)),
-        ]
-        .into();
-        let t = translate_typed(
-            "SELECT D + D, D * D, D + I, I * 1.5, D / 7.0, ROUND(D / 3, 2), I + I, D - 1.5 FROM T",
-            &|_| false,
-            types,
-        )
-        .unwrap();
-        let q = t.sql;
-        // Each cast as translate writes a Db2 decimal cast (truncating).
-        for want in [
-            "(D + D ) AS numeric), 2) AS numeric(8, 2))",
-            "(D * D ) AS numeric), 4) AS numeric(14, 4))",
-            "(D + I ) AS numeric), 2) AS numeric(14, 2))",
-            "(I * 1.5 ) AS numeric), 1) AS numeric(13, 1))",
-            "ddiv(D, 7.0, 25) ) AS numeric), 25) AS numeric(31, 25))",
-            "ddiv(D, 3, 26)) AS numeric), 2) ) AS numeric), 26) AS numeric(31, 26))",
-            "(D - 1.5 ) AS numeric), 2) AS numeric(8, 2))",
-        ] {
-            assert!(q.contains(want), "{want} in {q}");
-        }
-        assert!(q.contains(", I + I,"), "{q}");
-    }
-
-    #[test]
-    fn decimal_expression_types() {
-        // verify71 r71_mapepire "mix" and "agg".
-        let types: std::collections::HashMap<String, (u32, u32, bool)> = [
-            ("D".to_string(), (7, 2, true)),
-            ("I".to_string(), (11, 0, false)),
-            ("Z".to_string(), (5, 0, true)),
-        ]
-        .into();
-        let q = translate_typed(
-            "SELECT D * 2 + 1, (D + 1) * 2, D + D + D, -D, D * I / 4, SUM(D), AVG(D), SUM(I), AVG(I), AVG(Z) FROM LIB/T",
-            &|l| l == "LIB",
-            types,
-        )
-        .unwrap()
-        .sql;
-        for want in [
-            "AS numeric(19, 2))",
-            "AS numeric(25, 2))",
-            "AS numeric(9, 2))",
-            "AS numeric(7, 2))",
-            "ddiv(D * I, 4, 15)",
-            "AS numeric(31, 2))",
-            "ddiv(SUM(D), CAST(trunc(CAST((COUNT(D) ) AS numeric)) AS integer), 26)",
-            "CAST(trunc(CAST((SUM(I) ) AS numeric)) AS integer)",
-            "CAST(trunc(CAST((trunc(AVG(I)) ) AS numeric)) AS integer)",
-            "ddiv(SUM(Z), CAST(trunc(CAST((COUNT(Z) ) AS numeric)) AS integer), 26)",
-            "FROM \"lib\".\"t\"",
-        ] {
-            assert!(q.contains(want), "{want} in {q}");
-        }
-    }
-
-    #[test]
-    fn db2_datetime_string_forms() {
-        // Db2 for i SQL Reference, "String representations of datetime
-        // values"; verify68 o68_make inserted '13.14.15' and
-        // '2026-11-09-13.14.15.123456'.
-        assert_eq!(pg_datetime_form("13.14.15").as_deref(), Some("13:14:15"));
-        assert_eq!(pg_datetime_form("8.05").as_deref(), Some("8:05:00"));
-        assert_eq!(
-            pg_datetime_form("2026-11-09-13.14.15.123456").as_deref(),
-            Some("2026-11-09 13:14:15.123456")
-        );
-        assert_eq!(
-            pg_datetime_form("2026-11-09-13.14.15").as_deref(),
-            Some("2026-11-09 13:14:15")
-        );
-        assert_eq!(
-            pg_datetime_form("09.11.2026").as_deref(),
-            Some("2026-11-09")
-        );
-        // Forms PostgreSQL reads itself, and other strings.
-        assert_eq!(pg_datetime_form("13:14:15"), None);
-        assert_eq!(pg_datetime_form("2026-11-09"), None);
-        assert_eq!(pg_datetime_form("2026-11-09 13:14:15"), None);
-        assert_eq!(pg_datetime_form("abc"), None);
-        assert_eq!(pg_datetime_form("1.5"), None);
-        let t = "SELECT 'a''b', X'C1', \"x'y\" FROM t WHERE c = '13.14' -- 'no'";
-        let l: Vec<&str> = string_literals(t).iter().map(|(a, b)| &t[*a..*b]).collect();
-        assert_eq!(l, ["'a''b'", "'13.14'"]);
-        assert_eq!(max_parameter("SELECT $2, '$9' FROM t WHERE a = $10"), 10);
-        let cols = parameter_columns("INSERT INTO lib.t (i, c) VALUES ($1, $2)", 2);
-        assert_eq!(cols[1], Some((vec!["lib.t".to_string()], "c".to_string())));
-        let cols = parameter_columns("SELECT c FROM lib.t WHERE i = $1", 1);
-        assert_eq!(cols[0], Some((vec!["lib.t".to_string()], "i".to_string())));
-    }
-
-    #[test]
-    fn db2_dialect() {
-        assert_eq!(
-            tr("values current date").sql,
-            "values (CAST(statement_timestamp() AS date))"
-        );
-        // Db2 for i SQL Reference, special registers: CURRENT_TIMESTAMP is
-        // CURRENT TIMESTAMP (iRPGUnit's getFullTimestamp sets a host
-        // variable from it).
-        assert_eq!(
-            tr("values current_timestamp").sql,
-            tr("values current timestamp").sql
-        );
-        // DB2: VALUES with a list of expressions gives one row per expression.
-        assert_eq!(
-            tr("values 1, (2), substr('ab', 1, 1)").sql,
-            "values (1), ((2)), (as4tainr_svc.substr('ab', 1, 1))"
-        );
-        assert_eq!(tr("values (1, 2)").sql, "values (1, 2)");
-        // In a common table expression too (Code for IBM i's
-        // validateLibraryList: `with LIBRARIES (LIBRARY) as (values 'A','B')`).
-        assert_eq!(
-            tr("with l (x) as (values 'A','B') select x from l").sql,
-            "with l (x) as (values ('A'),('B')) select x from l"
-        );
-        // One value (Code for IBM i's getLibraryList: `TABLE(VALUES 'LIB')
-        // AS libs(ELEMENT)`).
-        assert_eq!(
-            tr("select x from table(values 'A') as l(x)").sql,
-            "select x from (values ('A')) as l(x)"
-        );
-        assert_eq!(tr("select a concat b from t").sql, "select a || b from t");
-        assert_eq!(
-            tr("select concat(a, b) from t").sql,
-            "select concat(a, b) from t"
-        );
-        assert_eq!(
-            tr("select ucase(cusnam) from t").sql,
-            "select UPPER(cusnam) from t"
-        );
-        // Db2 for i SQL Reference, table-reference: TABLE(function) with a
-        // correlation name; in PostgreSQL the call itself is the table.
-        assert_eq!(
-            tr("select x.objname from table (qsys2.object_statistics('A', '*PGM')) as x, t").sql,
-            "select x.objname from qsys2.object_statistics('A', '*PGM') as x, t"
-        );
-        assert_eq!(
-            tr("select * from t join table(f(t.a, (1))) x on 1 = 1").sql,
-            "select * from t join f(t.a, (1)) x on 1 = 1"
-        );
-        let t = tr("select rrn(c), cusnam from custmast c");
-        assert_eq!(t.sql, "select c.rrn, cusnam from custmast c");
-        assert!(t.wants_rrn);
-        assert!(!tr("select * from custmast").wants_rrn);
-        // CURRENT TIMESTAMP is a TIMESTAMP without a time zone, read once
-        // for the statement (Db2 for i SQL Reference, special registers).
-        assert_eq!(
-            tr("select current timestamp from sysibm.sysdummy1").sql,
-            "select CAST(statement_timestamp() AS timestamp) from (VALUES ('Y')) AS sysdummy1(ibmreqd)"
-        );
-        assert_eq!(tr("select * from t with nc").sql, "select * from t");
-        assert_eq!(
-            tr("select * from t optimize for 10 rows").sql,
-            "select * from t"
-        );
-        assert_eq!(tr("select 'it''s' from t;").sql, "select 'it''s' from t");
-        // The read-only clause (Db2 for i SQL Reference, select-statement:
-        // FOR READ ONLY, or FOR FETCH ONLY), as IBM i Access Client
-        // Solutions' Data Transfer sends it.
-        assert_eq!(tr("select a from t for fetch only").sql, "select a from t");
-        assert_eq!(
-            tr("select a from t for read only with ur").sql,
-            "select a from t"
-        );
-    }
-
-    // CASE WHEN takes no EXISTS and no IN (fullselect); WHERE EXISTS is
-    // fine (PUB400 2026-10-27, verify3 x_errors, verify4 y_ids).
-    #[test]
-    fn case_conditions_without_subquery_predicates() {
-        let err = |s: &str| translate(s, &|_| false).unwrap_err().to_string();
-        assert!(
-            err("select case when exists (select 1 from t) then 1 else 0 end from u")
-                .starts_with("SQL0104")
-        );
-        assert!(
-            err("update t set v = case when exists (select 1 from u) then 'Y' end")
-                .starts_with("SQL0104")
-        );
-        assert!(
-            err("select case when 1 in (select 1 from t) then 'IN' end from u")
-                .starts_with("SQL0115")
-        );
-        assert!(translate("select 1 from t where exists (select 1 from u)", &|_| false).is_ok());
-        assert!(translate("select case when a in (1, 2) then 1 end from t", &|_| false).is_ok());
-        assert!(translate(
-            "select case when a = 1 then (select 1 from u where exists (select 1 from v)) end from t",
-            &|_| false
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn statements_allowed() {
-        assert_eq!(tr("delete from t where x = 1").kind, Kind::Delete);
-        let t = tr("insert into custmast values (9, 'X', 'Y', 0)");
-        assert_eq!(t.kind, Kind::Insert);
-        let (target, at) = t.insert_needs_columns.unwrap();
-        assert_eq!(target, "custmast");
-        assert_eq!(&t.sql[..at], "insert into custmast");
-        assert!(tr("insert into custmast (cusno) values (9)")
-            .insert_needs_columns
-            .is_none());
-        let err = |s: &str| translate(s, &|_| false).unwrap_err().to_string();
-        assert!(err("drop table t").starts_with("SQL0084"));
-        assert!(err("select 1; drop table t").starts_with("SQL0104"));
-        // Code for IBM i's "Test runSQL (bad basic select)" (IBM i's
-        // message ends with the tokens ", FROM INTO").
-        let e = err("select from qiws.qcustcdt");
-        assert!(
-            e.starts_with("SQL0104") && e.ends_with(": , FROM INTO."),
-            "{e}"
-        );
-        assert!(err("select * from as4tainr.user_profiles").starts_with("SQL0551"));
-        assert!(err("select * from pg_shadow").starts_with("SQL0551"));
-        assert!(err("select 'abc").starts_with("SQL0010"));
-        // ';' inside a string is data.
-        assert_eq!(tr("select 'a;b' from t").sql, "select 'a;b' from t");
-    }
-
-    #[test]
-    fn rows_are_aligned() {
-        let (h, r) = format_rows(
-            &["CUSNO".into(), "CUSNAM".into()],
-            &[true, false],
-            &[
-                vec!["1".into(), "Acme".into()],
-                vec!["12345".into(), "B".into()],
-            ],
-        );
-        assert_eq!(h, "CUSNO  CUSNAM");
-        assert_eq!(r, ["    1  Acme", "12345  B"]);
-    }
-}
-
 // ------------------------------------------------------------ programs
 
 /// What an embedded statement returned: rows (each value as text, NULL as
@@ -5281,4 +4976,309 @@ pub(crate) async fn query_fields(
 /// A role name quoted as is (role names are not IBM i names).
 fn ident_role(r: &str) -> String {
     format!("\"{}\"", r.replace('"', "\"\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tr(sql: &str) -> Translated {
+        translate(sql, &|n| n == "QGPL" || n == "MYLIB").unwrap()
+    }
+
+    // DB2 for i SQL reference: system naming LIB/FILE, SQL naming LIB.FILE.
+    #[test]
+    fn system_and_sql_naming() {
+        assert_eq!(
+            tr("select * from qgpl/custmast").sql,
+            "select * from \"qgpl\".\"custmast\""
+        );
+        assert_eq!(
+            tr("SELECT * FROM QGPL.CUSTMAST").sql,
+            "SELECT * FROM QGPL.CUSTMAST"
+        );
+        // Delimited names in system naming (Db2 for i SQL Reference,
+        // naming conventions), as ACS Data Transfer writes a file.
+        assert_eq!(
+            tr("SELECT * FROM \"QGPL\"/\"CUSTMAST\" FOR FETCH ONLY").sql,
+            "SELECT * FROM \"qgpl\".\"custmast\""
+        );
+        // Division stays division when the left side is not a library.
+        assert_eq!(
+            tr("select qty/2 from ordlin").sql,
+            "select qty/2 from ordlin"
+        );
+        // Quoted names: DB2 upper case, stored lower case here.
+        assert_eq!(
+            tr("select \"CUSNAM\" from \"CUSTMAST\"").sql,
+            "select \"cusnam\" from \"custmast\""
+        );
+    }
+
+    // DB2 for i SQL reference: special registers, CONCAT operator, scalar
+    // functions UCASE/LCASE, RRN, SYSIBM.SYSDUMMY1, isolation clause.
+    #[test]
+    fn fields_named_like_postgresql_system_columns() {
+        // CTID is a valid IBM i field name; in PostgreSQL ctid is a system
+        // column (PostgreSQL manual, "System Columns"), so as4tainr stores it
+        // as "~ctid".
+        assert_eq!(
+            tr("select ctid, name from mylib/contact where ctid > 3").sql,
+            "select \"~ctid\", name from \"mylib\".\"contact\" where \"~ctid\" > 3"
+        );
+        assert_eq!(crate::catalog::ibm_name("~ctid"), "CTID");
+    }
+
+    // Db2 for i SQL reference, CLOB/BLOB data types: a length with K, M
+    // or G (CLOB(10M)); large objects are text and bytea here.
+    #[test]
+    fn lob_types_in_cast() {
+        assert_eq!(
+            tr("select cast(x as clob(10M)), cast(y as blob(1K)), cast(z as dbclob) from t").sql,
+            "select cast(x as text), cast(y as bytea), cast(z as text) from t"
+        );
+    }
+
+    #[test]
+    fn decimal_arithmetic_types() {
+        // Db2 for i SQL Reference, decimal arithmetic; verify70
+        // q70_mapepire "ar".
+        let types: std::collections::HashMap<String, (u32, u32, bool)> = [
+            ("D".to_string(), (7, 2, true)),
+            ("I".to_string(), (11, 0, false)),
+        ]
+        .into();
+        let t = translate_typed(
+            "SELECT D + D, D * D, D + I, I * 1.5, D / 7.0, ROUND(D / 3, 2), I + I, D - 1.5 FROM T",
+            &|_| false,
+            types,
+        )
+        .unwrap();
+        let q = t.sql;
+        // Each cast as translate writes a Db2 decimal cast (truncating).
+        for want in [
+            "(D + D ) AS numeric), 2) AS numeric(8, 2))",
+            "(D * D ) AS numeric), 4) AS numeric(14, 4))",
+            "(D + I ) AS numeric), 2) AS numeric(14, 2))",
+            "(I * 1.5 ) AS numeric), 1) AS numeric(13, 1))",
+            "ddiv(D, 7.0, 25) ) AS numeric), 25) AS numeric(31, 25))",
+            "ddiv(D, 3, 26)) AS numeric), 2) ) AS numeric), 26) AS numeric(31, 26))",
+            "(D - 1.5 ) AS numeric), 2) AS numeric(8, 2))",
+        ] {
+            assert!(q.contains(want), "{want} in {q}");
+        }
+        assert!(q.contains(", I + I,"), "{q}");
+    }
+
+    #[test]
+    fn decimal_expression_types() {
+        // verify71 r71_mapepire "mix" and "agg".
+        let types: std::collections::HashMap<String, (u32, u32, bool)> = [
+            ("D".to_string(), (7, 2, true)),
+            ("I".to_string(), (11, 0, false)),
+            ("Z".to_string(), (5, 0, true)),
+        ]
+        .into();
+        let q = translate_typed(
+            "SELECT D * 2 + 1, (D + 1) * 2, D + D + D, -D, D * I / 4, SUM(D), AVG(D), SUM(I), AVG(I), AVG(Z) FROM LIB/T",
+            &|l| l == "LIB",
+            types,
+        )
+        .unwrap()
+        .sql;
+        for want in [
+            "AS numeric(19, 2))",
+            "AS numeric(25, 2))",
+            "AS numeric(9, 2))",
+            "AS numeric(7, 2))",
+            "ddiv(D * I, 4, 15)",
+            "AS numeric(31, 2))",
+            "ddiv(SUM(D), CAST(trunc(CAST((COUNT(D) ) AS numeric)) AS integer), 26)",
+            "CAST(trunc(CAST((SUM(I) ) AS numeric)) AS integer)",
+            "CAST(trunc(CAST((trunc(AVG(I)) ) AS numeric)) AS integer)",
+            "ddiv(SUM(Z), CAST(trunc(CAST((COUNT(Z) ) AS numeric)) AS integer), 26)",
+            "FROM \"lib\".\"t\"",
+        ] {
+            assert!(q.contains(want), "{want} in {q}");
+        }
+    }
+
+    #[test]
+    fn db2_datetime_string_forms() {
+        // Db2 for i SQL Reference, "String representations of datetime
+        // values"; verify68 o68_make inserted '13.14.15' and
+        // '2026-11-09-13.14.15.123456'.
+        assert_eq!(pg_datetime_form("13.14.15").as_deref(), Some("13:14:15"));
+        assert_eq!(pg_datetime_form("8.05").as_deref(), Some("8:05:00"));
+        assert_eq!(
+            pg_datetime_form("2026-11-09-13.14.15.123456").as_deref(),
+            Some("2026-11-09 13:14:15.123456")
+        );
+        assert_eq!(
+            pg_datetime_form("2026-11-09-13.14.15").as_deref(),
+            Some("2026-11-09 13:14:15")
+        );
+        assert_eq!(
+            pg_datetime_form("09.11.2026").as_deref(),
+            Some("2026-11-09")
+        );
+        // Forms PostgreSQL reads itself, and other strings.
+        assert_eq!(pg_datetime_form("13:14:15"), None);
+        assert_eq!(pg_datetime_form("2026-11-09"), None);
+        assert_eq!(pg_datetime_form("2026-11-09 13:14:15"), None);
+        assert_eq!(pg_datetime_form("abc"), None);
+        assert_eq!(pg_datetime_form("1.5"), None);
+        let t = "SELECT 'a''b', X'C1', \"x'y\" FROM t WHERE c = '13.14' -- 'no'";
+        let l: Vec<&str> = string_literals(t).iter().map(|(a, b)| &t[*a..*b]).collect();
+        assert_eq!(l, ["'a''b'", "'13.14'"]);
+        assert_eq!(max_parameter("SELECT $2, '$9' FROM t WHERE a = $10"), 10);
+        let cols = parameter_columns("INSERT INTO lib.t (i, c) VALUES ($1, $2)", 2);
+        assert_eq!(cols[1], Some((vec!["lib.t".to_string()], "c".to_string())));
+        let cols = parameter_columns("SELECT c FROM lib.t WHERE i = $1", 1);
+        assert_eq!(cols[0], Some((vec!["lib.t".to_string()], "i".to_string())));
+    }
+
+    #[test]
+    fn db2_dialect() {
+        assert_eq!(
+            tr("values current date").sql,
+            "values (CAST(statement_timestamp() AS date))"
+        );
+        // Db2 for i SQL Reference, special registers: CURRENT_TIMESTAMP is
+        // CURRENT TIMESTAMP (iRPGUnit's getFullTimestamp sets a host
+        // variable from it).
+        assert_eq!(
+            tr("values current_timestamp").sql,
+            tr("values current timestamp").sql
+        );
+        // DB2: VALUES with a list of expressions gives one row per expression.
+        assert_eq!(
+            tr("values 1, (2), substr('ab', 1, 1)").sql,
+            "values (1), ((2)), (as4tainr_svc.substr('ab', 1, 1))"
+        );
+        assert_eq!(tr("values (1, 2)").sql, "values (1, 2)");
+        // In a common table expression too (Code for IBM i's
+        // validateLibraryList: `with LIBRARIES (LIBRARY) as (values 'A','B')`).
+        assert_eq!(
+            tr("with l (x) as (values 'A','B') select x from l").sql,
+            "with l (x) as (values ('A'),('B')) select x from l"
+        );
+        // One value (Code for IBM i's getLibraryList: `TABLE(VALUES 'LIB')
+        // AS libs(ELEMENT)`).
+        assert_eq!(
+            tr("select x from table(values 'A') as l(x)").sql,
+            "select x from (values ('A')) as l(x)"
+        );
+        assert_eq!(tr("select a concat b from t").sql, "select a || b from t");
+        assert_eq!(
+            tr("select concat(a, b) from t").sql,
+            "select concat(a, b) from t"
+        );
+        assert_eq!(
+            tr("select ucase(cusnam) from t").sql,
+            "select UPPER(cusnam) from t"
+        );
+        // Db2 for i SQL Reference, table-reference: TABLE(function) with a
+        // correlation name; in PostgreSQL the call itself is the table.
+        assert_eq!(
+            tr("select x.objname from table (qsys2.object_statistics('A', '*PGM')) as x, t").sql,
+            "select x.objname from qsys2.object_statistics('A', '*PGM') as x, t"
+        );
+        assert_eq!(
+            tr("select * from t join table(f(t.a, (1))) x on 1 = 1").sql,
+            "select * from t join f(t.a, (1)) x on 1 = 1"
+        );
+        let t = tr("select rrn(c), cusnam from custmast c");
+        assert_eq!(t.sql, "select c.rrn, cusnam from custmast c");
+        assert!(t.wants_rrn);
+        assert!(!tr("select * from custmast").wants_rrn);
+        // CURRENT TIMESTAMP is a TIMESTAMP without a time zone, read once
+        // for the statement (Db2 for i SQL Reference, special registers).
+        assert_eq!(
+            tr("select current timestamp from sysibm.sysdummy1").sql,
+            "select CAST(statement_timestamp() AS timestamp) from (VALUES ('Y')) AS sysdummy1(ibmreqd)"
+        );
+        assert_eq!(tr("select * from t with nc").sql, "select * from t");
+        assert_eq!(
+            tr("select * from t optimize for 10 rows").sql,
+            "select * from t"
+        );
+        assert_eq!(tr("select 'it''s' from t;").sql, "select 'it''s' from t");
+        // The read-only clause (Db2 for i SQL Reference, select-statement:
+        // FOR READ ONLY, or FOR FETCH ONLY), as IBM i Access Client
+        // Solutions' Data Transfer sends it.
+        assert_eq!(tr("select a from t for fetch only").sql, "select a from t");
+        assert_eq!(
+            tr("select a from t for read only with ur").sql,
+            "select a from t"
+        );
+    }
+
+    // CASE WHEN takes no EXISTS and no IN (fullselect); WHERE EXISTS is
+    // fine (PUB400 2026-10-27, verify3 x_errors, verify4 y_ids).
+    #[test]
+    fn case_conditions_without_subquery_predicates() {
+        let err = |s: &str| translate(s, &|_| false).unwrap_err().to_string();
+        assert!(
+            err("select case when exists (select 1 from t) then 1 else 0 end from u")
+                .starts_with("SQL0104")
+        );
+        assert!(
+            err("update t set v = case when exists (select 1 from u) then 'Y' end")
+                .starts_with("SQL0104")
+        );
+        assert!(
+            err("select case when 1 in (select 1 from t) then 'IN' end from u")
+                .starts_with("SQL0115")
+        );
+        assert!(translate("select 1 from t where exists (select 1 from u)", &|_| false).is_ok());
+        assert!(translate("select case when a in (1, 2) then 1 end from t", &|_| false).is_ok());
+        assert!(translate(
+            "select case when a = 1 then (select 1 from u where exists (select 1 from v)) end from t",
+            &|_| false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn statements_allowed() {
+        assert_eq!(tr("delete from t where x = 1").kind, Kind::Delete);
+        let t = tr("insert into custmast values (9, 'X', 'Y', 0)");
+        assert_eq!(t.kind, Kind::Insert);
+        let (target, at) = t.insert_needs_columns.unwrap();
+        assert_eq!(target, "custmast");
+        assert_eq!(&t.sql[..at], "insert into custmast");
+        assert!(tr("insert into custmast (cusno) values (9)")
+            .insert_needs_columns
+            .is_none());
+        let err = |s: &str| translate(s, &|_| false).unwrap_err().to_string();
+        assert!(err("drop table t").starts_with("SQL0084"));
+        assert!(err("select 1; drop table t").starts_with("SQL0104"));
+        // Code for IBM i's "Test runSQL (bad basic select)" (IBM i's
+        // message ends with the tokens ", FROM INTO").
+        let e = err("select from qiws.qcustcdt");
+        assert!(
+            e.starts_with("SQL0104") && e.ends_with(": , FROM INTO."),
+            "{e}"
+        );
+        assert!(err("select * from as4tainr.user_profiles").starts_with("SQL0551"));
+        assert!(err("select * from pg_shadow").starts_with("SQL0551"));
+        assert!(err("select 'abc").starts_with("SQL0010"));
+        // ';' inside a string is data.
+        assert_eq!(tr("select 'a;b' from t").sql, "select 'a;b' from t");
+    }
+
+    #[test]
+    fn rows_are_aligned() {
+        let (h, r) = format_rows(
+            &["CUSNO".into(), "CUSNAM".into()],
+            &[true, false],
+            &[
+                vec!["1".into(), "Acme".into()],
+                vec!["12345".into(), "B".into()],
+            ],
+        );
+        assert_eq!(h, "CUSNO  CUSNAM");
+        assert_eq!(r, ["    1  Acme", "12345  B"]);
+    }
 }
