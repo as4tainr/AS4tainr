@@ -9496,27 +9496,27 @@ pub fn edit_code_with(
     };
     let neg = d.is_negative();
     let sign = match code {
-        'A' | 'B' | 'C' | 'D' => {
+        'A'..='D' => {
             if neg {
                 "CR"
             } else {
                 "  "
             }
         }
-        'J' | 'K' | 'L' | 'M' => {
+        'J'..='M' => {
             if neg {
                 "-"
             } else {
                 " "
             }
         }
-        'N' | 'O' | 'P' | 'Q' => "",
+        'N'..='Q' => "",
         _ => "",
     };
     // N-Q: a position for the floating minus sign, blank when the value is
     // not negative (IBM i 7.5: %EDITC(0: 'N') of a 9,2 field is 13
     // positions, '          .00').
-    let lead = match (matches!(code, 'N' | 'O' | 'P' | 'Q'), neg) {
+    let lead = match (matches!(code, 'N'..='Q'), neg) {
         (true, true) => "-",
         (true, false) => " ",
         _ => "",
