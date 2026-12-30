@@ -176,6 +176,24 @@ with sync_playwright() as pw:
     t.wait_for("Command Entry")
     check(True, "the keyboard's F12 cancels the prompt (not the browser's developer tools)", t)
 
+    # Ctrl+Enter as IBM i Access Client Solutions maps it (issue #1): inside
+    # a field it goes to the field's first position, at the first position
+    # it clears the field, outside an input field it is an operator error.
+    t.type("dspxyz")
+    t.key("Control+Enter")
+    t.type("W")
+    check("Wspxyz" in t.text(), "Ctrl+Enter inside a field moves the cursor to its first position", t)
+    t.key("Control+Enter")
+    t.key("Control+Enter")
+    check("spxyz" not in t.text(), "Ctrl+Enter at a field's first position clears the field", t)
+    for _ in range(6):
+        t.key("ArrowUp")
+    t.key("Control+Enter")
+    msg = page.evaluate("() => document.getElementById('oia-msg').textContent")
+    check(msg == "Cursor in protected area of display.", "Ctrl+Enter outside an input field is an operator error", t)
+    t.key("Escape")
+    t.key("Home")
+
     t.command("dsplibl", "Display Library List")
     t.ready()
     page.click("#screen .hot >> text=F3=Exit")
