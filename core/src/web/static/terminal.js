@@ -460,6 +460,20 @@
     moveTo(f.p + Math.min(t.length, f.l - 1));
   }
 
+  // Ctrl+Enter, as IBM i Access Client Solutions' 5250 emulator maps it:
+  // at the first position of an input field it clears the field, elsewhere
+  // in the field it moves the cursor to the field's first position, and
+  // outside an input field it is an operator error (issue #1).
+  function ctrlEnter() {
+    if (locked) { lockText = "X SYSTEM"; updateOia(); return; }
+    const f = fieldAt(cursor);
+    if (!f || !isInput(f)) return operatorError("Cursor in protected area of display.");
+    opError = "";
+    if (cursor === f.p) setFieldText(f, "");
+    else cursor = f.p;
+    render();
+  }
+
   const keyAids = { PageUp: "ROLLDOWN", PageDown: "ROLLUP" };
 
   document.addEventListener("keydown", (e) => {
@@ -477,6 +491,13 @@
         return;
       }
       if (n >= 13 && n <= 24) { e.preventDefault(); sendAid("F" + n); return; }
+    }
+    if (e.key === "Enter" && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      ctrlEnter();
+      skipInput = true;
+      setTimeout(() => { skipInput = false; }, 0);
+      return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser shortcuts alone
     const f = fieldAt(cursor);
