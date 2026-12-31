@@ -571,6 +571,9 @@ async fn init_catalog(client: &Client) -> Result<()> {
         )
         .await?;
     crate::users::init(client).await?;
+    // The system values' table first: the trigger below goes on it too.
+    client.batch_execute(crate::clpgm::SYSVAL_DDL).await?;
+    client.batch_execute(SECURITY_CHANGES_WAIT_DDL).await?;
     crate::outq::init(client).await?;
     crate::envvar::init(client).await?;
     crate::collate::init(client).await?;
@@ -2305,3 +2308,50 @@ pub async fn insert_field(
     .await?;
     Ok(())
 }
+
+/// A change to who may do what waits for the disk when its transaction
+/// commits, in any session, also one that otherwise does not wait (an RPG
+/// program's, rpg/mod.rs): user profiles (passwords and status included),
+/// private authorities and authorization list entries, system values, an
+/// object's owner and *PUBLIC authority, a stream file's owner and mode,
+/// the user profile a job description's jobs run under.
+/// So a revoked authority or a disabled profile cannot come back after a
+/// crash of the database server, whatever made the change (a CL command,
+/// QCMDEXC from embedded SQL, a trigger program, an API). Objects being
+/// made or deleted wait too, so an object is never kept without its owner
+/// and authorities. The trigger raises the setting only when the session
+/// has it off, for its transaction only.
+const SECURITY_CHANGES_WAIT_DDL: &str = r#"
+CREATE OR REPLACE FUNCTION as4tainr.security_change_waits() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  IF current_setting('synchronous_commit') = 'off' THEN
+    PERFORM set_config('synchronous_commit', 'on', true);
+  END IF;
+  RETURN NULL;
+END $f$;
+DO $d$
+DECLARE
+  t record;
+BEGIN
+  FOR t IN SELECT * FROM (VALUES
+      ('user_profiles', 'INSERT OR UPDATE OR DELETE OR TRUNCATE'),
+      ('object_auths', 'INSERT OR UPDATE OR DELETE OR TRUNCATE'),
+      ('system_values', 'INSERT OR UPDATE OR DELETE OR TRUNCATE'),
+      ('objects', 'INSERT OR UPDATE OF owner, public_aut OR DELETE OR TRUNCATE'),
+      ('ifs', 'UPDATE OF owner, mode'),
+      ('job_descriptions', 'UPDATE OF usr OR DELETE OR TRUNCATE')) AS v(tab, events)
+  LOOP
+    -- The trigger's name carries the version of its events: a later
+    -- version with other events takes a new name and drops this one, so
+    -- the table is locked only when that changes, not at each start.
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+         WHERE tgname = 'security_change_waits_1'
+           AND tgrelid = ('as4tainr.' || t.tab)::regclass) THEN
+      EXECUTE format('CREATE TRIGGER security_change_waits_1 AFTER %s ON as4tainr.%I
+          FOR EACH STATEMENT EXECUTE FUNCTION as4tainr.security_change_waits()', t.events, t.tab);
+    END IF;
+  END LOOP;
+END $d$;
+"#;
