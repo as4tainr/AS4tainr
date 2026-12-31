@@ -134,6 +134,398 @@ async fn read_returns_key_order_not_arrival_order() {
     assert!(f.read(&client).await.unwrap().eof);
 }
 
+/// A program's blocked reads (ILE RPG Reference, "BLOCK(*YES |*NO)", IBM
+/// i 7.5, https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-blockyes-no,
+/// read 2026-11-25: blocking changes how records reach the program, and
+/// BLOCK(*YES) blocks an input file the program also positions with SETLL
+/// and CHAIN) give the records the operations define, past the end of a
+/// block too:
+/// - READ: the next record in key order, then end of file (ILE RPG
+///   Reference, "READ (Read a Record)",
+///   IBM i 7.5);
+/// - READP: the record before the one last read ("READP (Read Prior
+///   Record)");
+/// - CHAIN then READ: the record after the one found ("CHAIN (Random
+///   Retrieval from a File)");
+/// - SETLL then READ: the first record whose key is not lower ("SETLL (Set
+///   Lower Limit)").
+/// 250 records: more than one block of records.
+#[tokio::test]
+async fn blocked_reads_give_the_records_the_operations_define() {
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    client
+        .execute(
+            &format!(
+                "INSERT INTO {}.custmast (cusno, cusnam, cuscty, cusbal)
+                 SELECT n, 'Customer ' || n, 'City', n FROM generate_series(6, 250) n",
+                catalog::ident(&lib)
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let src = r#"**FREE
+dcl-f CUSTMAST keyed block(*yes);
+dcl-s n int(10);
+dcl-s i int(10);
+dcl-s prev packed(5:0);
+dcl-s gaps int(10);
+read CUSTMAST;
+dow not %eof(CUSTMAST);
+  n += 1;
+  if CUSNO <> prev + 1;
+    gaps += 1;
+  endif;
+  prev = CUSNO;
+  read CUSTMAST;
+enddo;
+dsply ('READ ' + %char(n) + ' LAST ' + %char(prev) + ' GAPS ' + %char(gaps));
+setll *loval CUSTMAST;
+for i = 1 to 150;
+  read CUSTMAST;
+endfor;
+readp CUSTMAST;
+dsply ('READP ' + %char(CUSNO));
+read CUSTMAST;
+dsply ('READ ' + %char(CUSNO));
+read CUSTMAST;
+dsply ('READ ' + %char(CUSNO));
+chain 20 CUSTMAST;
+read CUSTMAST;
+dsply ('CHAIN 20 READ ' + %char(CUSNO));
+setll 240 CUSTMAST;
+read CUSTMAST;
+dsply ('SETLL 240 READ ' + %char(CUSNO));
+*inlr = *on;
+"#;
+    let r = run_rpg(&url, &lib, "QSECOFR", "BLKREAD", src, None, None).await;
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(
+        r.messages,
+        [
+            "READ 250 LAST 250 GAPS 0",
+            "READP 149",
+            "READ 150",
+            "READ 151",
+            "CHAIN 20 READ 21",
+            "SETLL 240 READ 240",
+        ]
+    );
+}
+
+/// What blocking shows a program: a blocked READ gives a record from the
+/// block read before, so it does not see a change made since to a record
+/// in the block, even by the same job through embedded SQL; without
+/// blocking it reads the record as it is. Source: golden capture
+/// tools/golden/record-blocking.txt (PUB400, IBM i 7.5, 2026-12-29):
+/// the first record read, embedded SQL changes the second, the second
+/// read (here CUSTMAST's records 1 and 2). An input
+/// file read only (RNF7086, the old value), with BLOCK(*NO) (no RNF7086,
+/// the new value), and blocked as well in a program that writes a printer
+/// file's record format or has CLOSE *ALL (RNF7086, the old value).
+#[tokio::test]
+async fn blocked_read_does_not_see_a_change_to_a_record_in_its_block() {
+    use as4tainr_core::source;
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    source::create_file(&client, &lib, "QDDSSRC", "")
+        .await
+        .unwrap();
+    source::put_member(
+        &client,
+        &source::Member {
+            library: lib.clone(),
+            file: "QDDSSRC".into(),
+            name: "BLKPRT".into(),
+            srctype: "PRTF".into(),
+            source: "     A          R BLKPRTR\n     A                                  1  2'BLOCK TEST'\n".into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    job_run(
+        &client,
+        &lib,
+        &format!("CRTPRTF FILE({lib}/BLKPRT) SRCFILE({lib}/QDDSSRC)"),
+    )
+    .await
+    .unwrap();
+    let program = |dclf: &str, decl: &str, never: &str| {
+        format!(
+            "**FREE
+dcl-f CUSTMAST{dclf};
+{decl}
+dcl-s line varchar(200);
+dcl-s never ind inz(*off);
+exec sql set option commit = *none;
+if never;
+  {never}
+endif;
+read CUSTMAST;
+line = %char(CUSNO) + ' ' + %trim(CUSNAM);
+exec sql update custmast set cusnam = 'NEW' where cusno = 2;
+read CUSTMAST;
+line += '|' + %char(CUSNO) + ' ' + %trim(CUSNAM);
+dsply line;
+*inlr = *on;
+"
+        )
+    };
+    for (name, dclf, decl, never, second) in [
+        ("BLKREAD", "", "", "", "Midwest Fasteners"),
+        ("BLKNO", " block(*no)", "", "", "NEW"),
+        (
+            "BLKPRTW",
+            "",
+            "dcl-f BLKPRT printer;",
+            "write BLKPRTR;",
+            "Midwest Fasteners",
+        ),
+        ("BLKCLOSE", "", "", "close *all;", "Midwest Fasteners"),
+    ] {
+        client
+            .execute(
+                &format!(
+                    "UPDATE {}.custmast SET cusnam = 'Midwest Fasteners' WHERE cusno = 2",
+                    catalog::ident(&lib)
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        let src = program(dclf, decl, never);
+        let r = run_rpg(&url, &lib, "QSECOFR", name, &src, None, None).await;
+        assert!(r.error.is_none(), "{name}: {:?}", r.error);
+        assert_eq!(r.messages, [format!("1 Acme Tooling|2 {second}")], "{name}");
+    }
+}
+
+/// How many records a block holds: about 4 KB of them. Source: golden
+/// capture tools/golden/record-blocking-size.txt (PUB400, IBM i 7.5,
+/// 2026-12-30): record 1 of a 2000-record file read, embedded SQL changes
+/// every other record, the READs go on. The first record read with the
+/// new value is 33 with records of 114 bytes (INT, CHAR(10), CHAR(100))
+/// and 164 with records of 14 bytes (INT, CHAR(10)): the first block held
+/// 32 and 163 records.
+#[tokio::test]
+async fn a_block_holds_about_4_kb_of_records() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    for (file, cols, pad) in [
+        (
+            "GNBSF",
+            "K INT NOT NULL, V CHAR(10) NOT NULL, PAD CHAR(100) NOT NULL",
+            ", ' '",
+        ),
+        ("GNBSG", "K INT NOT NULL, V CHAR(10) NOT NULL", ""),
+    ] {
+        cl_cmd(
+            &mut job,
+            format!("RUNSQL SQL('CREATE TABLE {lib}/{file} ({cols})') COMMIT(*NONE)"),
+        )
+        .await
+        .unwrap();
+        let cols_in = if pad.is_empty() { "k, v" } else { "k, v, pad" };
+        client
+            .execute(
+                &format!(
+                    "INSERT INTO {}.{} ({cols_in}) SELECT n, 'OLD'{pad} FROM generate_series(1, 2000) n",
+                    catalog::ident(&lib),
+                    file.to_ascii_lowercase()
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    for (file, want) in [
+        ("GNBSF", "GNBSF first new 33 old before it 31"),
+        ("GNBSG", "GNBSG first new 164 old before it 162"),
+    ] {
+        let src = format!(
+            "**FREE
+dcl-f {file};
+dcl-s old int(10);
+dcl-s first int(10);
+exec sql set option commit = *none;
+read {file};
+exec sql update {file} set V = 'NEW' where K > 1;
+read {file};
+dow not %eof({file});
+  if %trim(V) = 'NEW';
+    first = K;
+    leave;
+  endif;
+  old += 1;
+  read {file};
+enddo;
+dsply ('{file} first new ' + %char(first) + ' old before it ' + %char(old));
+*inlr = *on;
+"
+        );
+        let r = run_rpg(&url, &lib, "QSECOFR", &format!("P{file}"), &src, None, None).await;
+        assert!(r.error.is_none(), "{file}: {:?}", r.error);
+        assert_eq!(r.messages, [want], "{file}");
+    }
+}
+
+/// The INFDS's relative record number (position 397) after each READ is
+/// the record read, blocked or not. Source: golden capture
+/// tools/golden/record-blocking-size.txt (PUB400, IBM i 7.5, 2026-12-30),
+/// GNBS2: "1:1 2:2 3:3" for a blocked file and for the same file with
+/// BLOCK(*NO). It passes on main too: blocking must not change it.
+#[tokio::test]
+async fn a_blocked_read_gives_the_infds_its_record_number() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(
+        &mut job,
+        format!(
+            "RUNSQL SQL('CREATE TABLE {lib}/GNBSF (K INT NOT NULL, V CHAR(10) NOT NULL) RCDFMT GNBSR') COMMIT(*NONE)"
+        ),
+    )
+    .await
+    .unwrap();
+    client
+        .execute(
+            &format!(
+                "INSERT INTO {}.gnbsf (k, v) SELECT n, 'OLD' FROM generate_series(1, 3) n",
+                catalog::ident(&lib)
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let src = "**FREE
+dcl-f GNBSF infds(fb);
+dcl-f GNBSN extfile('GNBSF') extdesc('GNBSF') block(*no) infds(fbn)
+  rename(GNBSR:GNBSRN) prefix(N_);
+dcl-ds fb;
+  rrn int(10) pos(397);
+end-ds;
+dcl-ds fbn;
+  rrnn int(10) pos(397);
+end-ds;
+dcl-s line varchar(200);
+dcl-s i int(10);
+for i = 1 to 3;
+  read GNBSF;
+  line += %char(K) + ':' + %char(rrn) + ' ';
+endfor;
+line += '| ';
+for i = 1 to 3;
+  read GNBSN;
+  line += %char(N_K) + ':' + %char(rrnn) + ' ';
+endfor;
+dsply %trimr(line);
+*inlr = *on;
+";
+    let r = run_rpg(&url, &lib, "QSECOFR", "BLKFB", src, None, None).await;
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(r.messages, ["1:1 2:2 3:3 | 1:1 2:2 3:3"]);
+}
+
+/// A blocked READ gives a record of its block even when the same job's
+/// embedded SQL deleted it after the block was read; without blocking the
+/// READ goes on to the next record. Source: golden capture
+/// tools/golden/record-blocking.txt (PUB400, IBM i 7.5, 2026-12-30):
+/// record 1 read, embedded SQL deletes record 2, two more READs. GNBLKD
+/// (blocked): "1 OLD|2 OLD|3 OLD"; GNBLKE (BLOCK(*NO)): "1 OLD|3 OLD|EOF".
+#[tokio::test]
+async fn a_blocked_read_gives_a_record_deleted_after_its_block_was_read() {
+    use as4tainr_core::commands::{Environment, Job};
+    let url = require_db!();
+    let (client, lib) = setup(&url).await;
+    let env = Environment {
+        database_url: url.clone(),
+    };
+    let mut job = Job {
+        client: &client,
+        env: &env,
+        user: "QSECOFR".into(),
+        curlib: Some(lib.clone()),
+        libl: vec![lib.clone()],
+        display: None,
+        id: None,
+        calls: Default::default(),
+    };
+    cl_cmd(
+        &mut job,
+        format!(
+            "RUNSQL SQL('CREATE TABLE {lib}/GNBLKF (K INT NOT NULL, V CHAR(10) NOT NULL) RCDFMT GNBLKR') COMMIT(*NONE)"
+        ),
+    )
+    .await
+    .unwrap();
+    for (pgm, block, want) in [
+        ("BLKDEL", "", "1 OLD|2 OLD|3 OLD"),
+        ("BLKDELN", " block(*no)", "1 OLD|3 OLD|EOF"),
+    ] {
+        client
+            .batch_execute(&format!(
+                "DELETE FROM {t}; INSERT INTO {t} (k, v) SELECT n, 'OLD' FROM generate_series(1, 3) n",
+                t = format!("{}.gnblkf", catalog::ident(&lib))
+            ))
+            .await
+            .unwrap();
+        let src = format!(
+            "**FREE
+dcl-f GNBLKF{block};
+dcl-s line varchar(200);
+dcl-s i int(10);
+exec sql set option commit = *none;
+read GNBLKF;
+line = %char(K) + ' ' + %trim(V);
+exec sql delete from GNBLKF where K = 2;
+for i = 1 to 2;
+  read GNBLKF;
+  if %eof(GNBLKF);
+    line += '|EOF';
+  else;
+    line += '|' + %char(K) + ' ' + %trim(V);
+  endif;
+endfor;
+dsply line;
+*inlr = *on;
+"
+        );
+        let r = run_rpg(&url, &lib, "QSECOFR", pgm, &src, None, None).await;
+        assert!(r.error.is_none(), "{pgm}: {:?}", r.error);
+        assert_eq!(r.messages, [want], "{pgm}");
+    }
+}
+
 #[tokio::test]
 async fn chain_found_and_not_found_with_field_formats() {
     let url = require_db!();
